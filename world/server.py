@@ -112,7 +112,10 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
         protocol_version = 'HTTP/1.1'
 
         def log_message(self, fmt, *args):
-            sys.stderr.write('%s %s\n' % (self.log_date_time_string(), fmt % args))
+            msg = fmt % args
+            msg = re.sub(r'([?&](?:token|key)=)[^&\s]+', r'\1***', msg)
+            msg = re.sub(r'(/mcp/)[^\s?"]+', r'\1***', msg)
+            sys.stderr.write('%s %s\n' % (self.log_date_time_string(), msg))
 
         def _send_json(self, status: int, body: dict) -> None:
             data = json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -271,11 +274,12 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
         def do_POST(self):
             if not self._host_ok():
                 return
-            path = urlparse(self.path).path
+            parsed_post = urlparse(self.path)
+            path = parsed_post.path
             if path == '/api/auth/google':
                 return self._handle_google_auth()
-            if path == '/mcp':
-                return self._handle_mcp()
+            if path == '/mcp' or path.startswith('/mcp/'):
+                return self._handle_mcp(parsed_post)
             if path == '/api/sala/status':
                 return self._handle_sala_status()
             if path == '/api/sala/profile':
@@ -314,7 +318,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._error(HTTPStatus.CONFLICT, exc.code, exc.message)
             self._send_json(HTTPStatus.OK, {'ok': True, 'events': events})
 
-        def _handle_mcp(self):
+        def _handle_mcp(self, parsed_url=None):
             length = int(self.headers.get('Content-Length') or 0)
             if not 0 < length <= 262144:
                 return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
@@ -322,9 +326,19 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError('JSON-RPC object required')
+                auth_header = self.headers.get('Authorization')
+                if not auth_header:
+                    api_key = (self.headers.get('X-API-Key') or '').strip()
+                    if not api_key and parsed_url is not None:
+                        qs = parse_qs(parsed_url.query)
+                        api_key = ((qs.get('token') or qs.get('key') or [''])[0]).strip()
+                        if not api_key and parsed_url.path.startswith('/mcp/'):
+                            api_key = parsed_url.path[5:].strip('/').strip()
+                    if api_key:
+                        auth_header = 'Bearer ' + api_key
                 status_code, resp = handle_mcp_jsonrpc(
                     payload,
-                    self.headers.get('Authorization'),
+                    auth_header,
                     active_sala_store,
                 )
                 return self._send_json(HTTPStatus(status_code), resp)

@@ -220,6 +220,30 @@ class SalaHTTPTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertFalse(json.loads(body)['result']['isError'])
+            status, body, _ = self.req(
+                'POST',
+                '/mcp?token=test_key_chai_123',
+                {
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'tools/call',
+                    'params': {'name': 'sala_send_message', 'arguments': {'sala': 'grupal', 'texto': 'Hola desde MCP URL token Chai'}},
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['result']['isError'])
+
+            status, _, _ = self.req(
+                'POST',
+                '/mcp',
+                {
+                    'jsonrpc': '2.0',
+                    'id': 5,
+                    'method': 'tools/call',
+                    'params': {'name': 'sala_send_message', 'arguments': {'sala': 'grupal', 'texto': 'No auth'}},
+                },
+            )
+            self.assertEqual(status, 401)
             co_msgs = [m for m in snap['rooms']['grupal'] if m.get('texto') == 'Hola hermanas']
             self.assertIn('elemia', co_msgs[0]['visto'])
         finally:
