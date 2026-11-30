@@ -47,10 +47,13 @@ class SalaHTTPTests(unittest.TestCase):
 
     def test_root_and_sala_serve_html(self):
         for route in ('/', '/sala'):
-            status, body, _ = self.req('GET', route)
+            status, body, headers = self.req('GET', route)
             self.assertEqual(status, 200)
             self.assertIn(b'Sala de las Hermanas', body)
             self.assertIn(b'ARKAIOS World', body)
+            csp = headers.get('Content-Security-Policy', '')
+            self.assertNotIn("frame-ancestors 'none'", csp)
+            self.assertIn('frame-ancestors', csp)
 
     def test_state_status_and_messages_persist_locally(self):
         status, body, _ = self.req('GET', '/api/sala/state')
