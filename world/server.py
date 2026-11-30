@@ -30,6 +30,7 @@ from store import World  # noqa: E402
 from agents_autonomy import AgentsController  # noqa: E402
 from chat_system import init_db as init_chat_db  # noqa: E402
 from feedback_system import init_db as init_feedback_db  # noqa: E402
+from sala_mcp import build_openapi_spec, handle_mcp_jsonrpc  # noqa: E402
 from sala_store import (  # noqa: E402
     SalaStore,
     VALID_SISTERS,
@@ -174,6 +175,10 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             if ASSET_RE.match(url.path):
                 m = ASSET_RE.match(url.path)
                 return self._serve_asset(m.group(1), m.group(2))
+            if url.path == '/openapi.json':
+                host = self.headers.get('Host', 'arkaios-world.onrender.com')
+                scheme = 'https' if allow_external and not host.startswith(('127.0.0.1', 'localhost')) else 'http'
+                return self._send_json(HTTPStatus.OK, build_openapi_spec(f'{scheme}://{host}'))
             if url.path == '/api/sala/state':
                 return self._send_json(HTTPStatus.OK, active_sala_store.get_snapshot())
             if url.path == '/api/sala/private/channels':
@@ -269,6 +274,8 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             path = urlparse(self.path).path
             if path == '/api/auth/google':
                 return self._handle_google_auth()
+            if path == '/mcp':
+                return self._handle_mcp()
             if path == '/api/sala/status':
                 return self._handle_sala_status()
             if path == '/api/sala/profile':
@@ -306,6 +313,27 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             except Rejected as exc:
                 return self._error(HTTPStatus.CONFLICT, exc.code, exc.message)
             self._send_json(HTTPStatus.OK, {'ok': True, 'events': events})
+
+        def _handle_mcp(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 262144:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError('JSON-RPC object required')
+                status_code, resp = handle_mcp_jsonrpc(
+                    payload,
+                    self.headers.get('Authorization'),
+                    active_sala_store,
+                )
+                return self._send_json(HTTPStatus(status_code), resp)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {
+                    'jsonrpc': '2.0',
+                    'id': None,
+                    'error': {'code': -32700, 'message': f'Parse error: {exc}'},
+                })
 
         def _sala_sister_auth(self):
             if not auth_is_enabled():

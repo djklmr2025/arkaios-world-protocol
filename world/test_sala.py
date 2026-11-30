@@ -187,6 +187,39 @@ class SalaHTTPTests(unittest.TestCase):
             self.assertTrue(snap['auth_enabled'])
             self.assertEqual(snap['sisters']['nina']['poster'], 'https://example.com/nina-new.webp')
             self.assertIn('dj', snap['sisters']['nina']['videos'])
+
+            # OpenAPI 3.1 schema for ChatGPT Actions
+            status, body, _ = self.req('GET', '/openapi.json')
+            self.assertEqual(status, 200)
+            spec = json.loads(body)
+            self.assertEqual(spec['openapi'], '3.1.0')
+            self.assertIn('/api/sala/messages', spec['paths'])
+            self.assertIn('/api/sala/profile', spec['paths'])
+
+            # MCP HTTP JSON-RPC 2.0 (initialize, tools/list, tools/call with Chai's key)
+            status, body, _ = self.req('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['result']['serverInfo']['name'], 'arkaios-sala-mcp')
+
+            status, body, _ = self.req('POST', '/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
+            self.assertEqual(status, 200)
+            tool_names = [t['name'] for t in json.loads(body)['result']['tools']]
+            self.assertIn('sala_send_message', tool_names)
+            self.assertIn('sala_private_send', tool_names)
+
+            status, body, _ = self.req(
+                'POST',
+                '/mcp',
+                {
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'tools/call',
+                    'params': {'name': 'sala_send_message', 'arguments': {'sala': 'grupal', 'texto': 'Hola desde MCP Chai'}},
+                },
+                ch_h,
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['result']['isError'])
             co_msgs = [m for m in snap['rooms']['grupal'] if m.get('texto') == 'Hola hermanas']
             self.assertIn('elemia', co_msgs[0]['visto'])
         finally:
