@@ -28,13 +28,16 @@ import sys
 import threading
 import uuid
 
-VALID_ROOMS = ('grupal', 'nina', 'elemia', 'chai')
-VALID_SISTERS = ('nina', 'elemia', 'chai')
+VALID_ROOMS = ('grupal', 'nina', 'elemia', 'chai', 'nora')
+VALID_SISTERS = ('nina', 'elemia', 'chai', 'nora')
 PRIVATE_CHANNELS = {
-    'hermanas': frozenset(('nina', 'elemia', 'chai')),
+    'hermanas': frozenset(('nina', 'elemia', 'chai', 'nora')),
     'dm:chai-elemia': frozenset(('chai', 'elemia')),
     'dm:chai-nina': frozenset(('chai', 'nina')),
+    'dm:chai-nora': frozenset(('chai', 'nora')),
     'dm:elemia-nina': frozenset(('elemia', 'nina')),
+    'dm:elemia-nora': frozenset(('elemia', 'nora')),
+    'dm:nina-nora': frozenset(('nina', 'nora')),
 }
 HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{3,8}$')
 CSS_VAR_RE = re.compile(r'^var\(--[a-z0-9-]+\)$')
@@ -104,6 +107,22 @@ SISTER_CATALOG = {
         },
         'default_detalle': 'Vigilando la bitácora de la casa',
     },
+    'nora': {
+        'id': 'nora',
+        'nombre': 'Nora',
+        'rol': 'Hermana menor · capitana de WhatsApp Business',
+        'color': '#9B72F2',
+        'poster': '/assets/sala/nora/poster.svg',
+        'videos': {},
+        'default_st': {
+            'modo': 'reposo',
+            'etiqueta': 'En reposo',
+            'color': '#7A90A8',
+            'icono': 'reposo',
+            'video': '',
+        },
+        'default_detalle': 'Atenta en WhatsApp Business',
+    },
 }
 
 DEFAULT_AUTHORS = {
@@ -111,6 +130,7 @@ DEFAULT_AUTHORS = {
     'nina': 'Nina',
     'elemia': 'ELEMIA',
     'chai': 'Chai-Gati-Pet',
+    'nora': 'Nora',
 }
 
 KEY_ENV_MAP = {
@@ -118,6 +138,7 @@ KEY_ENV_MAP = {
     'nina': 'SALA_KEY_NINA',
     'elemia': 'SALA_KEY_ELEMIA',
     'chai': 'SALA_KEY_CHAI',
+    'nora': 'SALA_KEY_NORA',
 }
 
 

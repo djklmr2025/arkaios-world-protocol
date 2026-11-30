@@ -53,8 +53,8 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'type': 'object',
                                     'required': ['sala', 'texto'],
                                     'properties': {
-                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai']},
-                                        'de': {'type': 'string', 'enum': ['co', 'nina', 'elemia', 'chai']},
+                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
+                                        'de': {'type': 'string', 'enum': ['co', 'nina', 'elemia', 'chai', 'nora']},
                                         'texto': {'type': 'string'},
                                     },
                                 }
@@ -76,7 +76,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'type': 'object',
                                     'required': ['sister', 'etiqueta'],
                                     'properties': {
-                                        'sister': {'type': 'string', 'enum': ['nina', 'elemia', 'chai']},
+                                        'sister': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora']},
                                         'modo': {'type': 'string'},
                                         'etiqueta': {'type': 'string'},
                                         'color': {'type': 'string'},
@@ -103,7 +103,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'type': 'object',
                                     'required': ['sister'],
                                     'properties': {
-                                        'sister': {'type': 'string', 'enum': ['nina', 'elemia', 'chai']},
+                                        'sister': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora']},
                                         'poster': {'type': 'string'},
                                         'rol': {'type': 'string'},
                                         'color': {'type': 'string'},
@@ -129,7 +129,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'type': 'object',
                                     'required': ['sala'],
                                     'properties': {
-                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai']},
+                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
                                     },
                                 }
                             }
@@ -167,7 +167,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'required': ['texto'],
                                     'properties': {
                                         'channel': {'type': 'string'},
-                                        'to': {'type': 'string', 'enum': ['nina', 'elemia', 'chai']},
+                                        'to': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora']},
                                         'texto': {'type': 'string'},
                                     },
                                 }
@@ -194,7 +194,7 @@ MCP_TOOLS = [
             'type': 'object',
             'required': ['sala', 'texto'],
             'properties': {
-                'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai']},
+                'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
                 'texto': {'type': 'string'},
             },
         },
@@ -248,7 +248,7 @@ MCP_TOOLS = [
             'required': ['texto'],
             'properties': {
                 'channel': {'type': 'string'},
-                'to': {'type': 'string', 'enum': ['nina', 'elemia', 'chai']},
+                'to': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora']},
                 'texto': {'type': 'string'},
             },
         },

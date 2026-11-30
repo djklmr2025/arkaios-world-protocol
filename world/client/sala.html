@@ -22,6 +22,7 @@
       --nina: #3EC6DD;
       --elemia: #F08A4B;
       --chai: #43C98D;
+      --nora: #9B72F2;
       --reposo: #7A90A8;
       --creando: #E8A838;
       --trabajando: #3588E8;
@@ -258,8 +259,9 @@
     .grupo-avatares { position: relative; width: 46px; height: 46px; flex: none; display: block; }
     .grupo-avatares .avatar { position: absolute; }
     .grupo-avatares .avatar:nth-child(1) { left: 0; top: 0; z-index: 2; }
-    .grupo-avatares .avatar:nth-child(2) { right: 0; top: 2px; }
-    .grupo-avatares .avatar:nth-child(3) { left: 11px; bottom: 0; z-index: 3; }
+    .grupo-avatares .avatar:nth-child(2) { right: 0; top: 0; z-index: 1; }
+    .grupo-avatares .avatar:nth-child(3) { left: 0; bottom: 0; z-index: 3; }
+    .grupo-avatares .avatar:nth-child(4) { right: 0; bottom: 0; z-index: 4; }
     .col-chats .nota {
       margin-top: auto;
       padding: 11px 14px 13px;
@@ -414,9 +416,9 @@
     }
     .stage-tabs {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 5px;
-      padding: 10px 12px 6px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 4px;
+      padding: 10px 10px 6px;
       border-bottom: 1px solid var(--borde);
       background: var(--panel-2);
       position: sticky;
@@ -481,12 +483,12 @@
       color: var(--texto-suave);
     }
 
-    /* Group trio live strip (when in Sala grupal, see all 3 live videos together!) */
+    /* Group quad live strip (when in Sala grupal, see all 4 sisters together!) */
     .trio-strip {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
-      padding: 12px 12px 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+      padding: 10px 10px 9px;
       border-bottom: 1px solid var(--borde);
     }
     .trio-card {
@@ -668,6 +670,7 @@
             <option value="elemia">ELEMIA</option>
             <option value="nina">Nina</option>
             <option value="chai">Chai</option>
+            <option value="nora">Nora</option>
           </select>
           <textarea id="entrada" rows="1" placeholder="Escribe un mensaje en la sala…" aria-label="Escribe un mensaje"></textarea>
           <button type="submit" class="btn-enviar" aria-label="Enviar mensaje">
@@ -682,12 +685,13 @@
   </div>
 
   <script>
-    const ORDEN = ["nina", "elemia", "chai"];
+    const ORDEN = ["nina", "elemia", "chai", "nora"];
     const SALAS = {
       grupal: { nombre: "Sala grupal", tipo: "grupal" },
       nina:   { nombre: "Nina",          tipo: "propio", duena: "nina" },
       elemia: { nombre: "ELEMIA",        tipo: "propio", duena: "elemia" },
-      chai:   { nombre: "Chai-Gati-Pet", tipo: "propio", duena: "chai" }
+      chai:   { nombre: "Chai-Gati-Pet", tipo: "propio", duena: "chai" },
+      nora:   { nombre: "Nora",          tipo: "propio", duena: "nora" }
     };
     const COLORES_LIBRES = ["#7A6FD0", "#C2506E", "#2E8F86", "#D97736", "#4A7D59", "#3EC6DD"];
     const REF_ESTADOS = [
@@ -704,10 +708,10 @@
       libre:      '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>'
     };
 
-    let state = { backend: "local", sisters: {}, rooms: { grupal: [], nina: [], elemia: [], chai: [] } };
+    let state = { backend: "local", sisters: {}, rooms: { grupal: [], nina: [], elemia: [], chai: [], nora: [] } };
     let salaActual = "grupal";
     let focoHermana = "elemia"; /* hermana enfocada en el panel derecho cuando estás en grupal */
-    let colorElegido = { nina: "#3EC6DD", elemia: "#7A6FD0", chai: "#2E8F86" };
+    let colorElegido = { nina: "#3EC6DD", elemia: "#7A6FD0", chai: "#2E8F86", nora: "#9B72F2" };
     let lastMsgSignature = "";
     let lastStageSignature = "";
     let lastListSignature = "";

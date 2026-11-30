@@ -54,7 +54,7 @@ PAGES = {  # extra static files the client serves, with their content type
 }
 ASSETS_DIR = HERE / 'client' / 'assets'
 ASSET_RE = re.compile(r'^/assets/([a-z_]{1,24})\.(png|webp|mp4)$')
-SALA_ASSET_RE = re.compile(r'^/assets/sala/(elemia|nina|chai)/([a-z0-9_-]{1,40})\.(mp4|webp|png|jpg)$')
+SALA_ASSET_RE = re.compile(r'^/assets/sala/(elemia|nina|chai|nora)/([a-z0-9_-]{1,40})\.(mp4|webp|png|jpg|svg)$')
 LOOPBACK = '127.0.0.1'
 MAX_BODY = 4096
 MAX_SALA_BODY = 16384
@@ -625,6 +625,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 'webp': 'image/webp',
                 'png': 'image/png',
                 'jpg': 'image/jpeg',
+                'svg': 'image/svg+xml',
             }.get(ext, 'application/octet-stream')
 
             range_header = self.headers.get('Range')

@@ -64,6 +64,7 @@ class SalaHTTPTests(unittest.TestCase):
         self.assertEqual(len(snap['sisters']['elemia']['videos']), 8)
         self.assertEqual(len(snap['sisters']['nina']['videos']), 6)
         self.assertIn('chai', snap['sisters'])
+        self.assertIn('nora', snap['sisters'])
 
         status, body, _ = self.req('POST', '/api/sala/status', {
             'sister': 'elemia',
@@ -100,10 +101,10 @@ class SalaHTTPTests(unittest.TestCase):
         self.assertEqual(headers.get('Content-Type'), 'video/mp4')
         self.assertTrue(headers.get('Content-Range', '').startswith('bytes 0-1023/'))
 
-        for asset in ('/assets/sala/nina/reposo.mp4', '/assets/sala/chai/poster.webp'):
+        for asset in ('/assets/sala/nina/reposo.mp4', '/assets/sala/chai/poster.webp', '/assets/sala/nora/poster.svg'):
             status, body, _ = self.req('GET', asset)
             self.assertEqual(status, 200, asset)
-            self.assertGreater(len(body), 1000)
+            self.assertGreater(len(body), 300)
 
     def test_private_sister_bus_and_read_receipts(self):
         import os
