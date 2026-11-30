@@ -271,6 +271,8 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._handle_google_auth()
             if path == '/api/sala/status':
                 return self._handle_sala_status()
+            if path == '/api/sala/profile':
+                return self._handle_sala_profile()
             if path == '/api/sala/messages':
                 return self._handle_sala_message()
             if path == '/api/sala/read':
@@ -393,6 +395,35 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._send_json(HTTPStatus.OK, res)
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_read', str(exc))
+
+        def _handle_sala_profile(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 262144:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                sister = str(data.get('sister') or '').strip().lower()
+                if auth_is_enabled():
+                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if who != 'co' and who != sister:
+                        return self._error(HTTPStatus.FORBIDDEN, 'identity_mismatch', 'each sister updates her own profile')
+                    if not sister and who in VALID_SISTERS:
+                        sister = who
+                res = active_sala_store.update_profile(
+                    sister_id=sister,
+                    poster=data.get('poster'),
+                    rol=data.get('rol'),
+                    color=data.get('color'),
+                    emotions=data.get('emotions'),
+                    remove_emotions=data.get('remove_emotions'),
+                )
+                return self._send_json(HTTPStatus.OK, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_profile', str(exc))
 
         def _handle_sala_status(self):
             length = int(self.headers.get('Content-Length') or 0)
@@ -528,7 +559,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                        "connect-src 'self' https://accounts.google.com; "
                        "frame-ancestors 'none'")
             elif path.name == 'sala.html':
-                csp = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; "
+                csp = ("default-src 'self'; img-src 'self' data: https:; media-src 'self' blob: https:; "
                        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                        "font-src 'self' https://fonts.gstatic.com; "
                        "script-src 'self' 'unsafe-inline'; "

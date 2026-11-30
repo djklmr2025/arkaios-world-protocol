@@ -164,18 +164,36 @@ def _safe_color(value: str | None, fallback: str = '#7A90A8') -> str:
     return fallback
 
 
-def _safe_video(sister_id: str, video_hint: str | None, modo: str) -> str:
-    catalog = SISTER_CATALOG[sister_id]['videos']
+def _safe_media_url(value: str | None, allow_data_image: bool = False) -> str | None:
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v or len(v) > 2048:
+        return None
+    if v.startswith('/assets/sala/') and '..' not in v:
+        return v
+    if v.startswith('https://') and ' ' not in v:
+        return v
+    if allow_data_image and v.startswith('data:image/') and len(v) <= 200_000:
+        return v
+    return None
+
+
+def _safe_video(sister_id: str, video_hint: str | None, modo: str, custom_videos: dict | None = None) -> str:
+    catalog = dict(SISTER_CATALOG[sister_id]['videos'])
+    if isinstance(custom_videos, dict):
+        catalog.update(custom_videos)
     if isinstance(video_hint, str):
         vh = video_hint.strip()
         if vh == '':
             return ''
-        if vh in catalog:
-            return catalog[vh]['url']
-        if vh.startswith('/assets/sala/') and vh.endswith('.mp4') and '..' not in vh:
-            return vh
-    if modo in catalog:
-        return catalog[modo]['url']
+        if vh in catalog and isinstance(catalog[vh], dict):
+            return str(catalog[vh].get('url') or '')
+        safe = _safe_media_url(vh, allow_data_image=False)
+        if safe:
+            return safe
+    if modo in catalog and isinstance(catalog[modo], dict):
+        return str(catalog[modo].get('url') or '')
     return ''
 
 
@@ -402,13 +420,18 @@ class SalaStore:
         for sid in VALID_SISTERS:
             cat = SISTER_CATALOG[sid]
             cur = states.get(sid, {})
+            merged_videos = dict(cat['videos'])
+            if isinstance(cur.get('videos'), dict):
+                merged_videos.update(cur['videos'])
+            for rem_k in cur.get('removed_videos', []) or []:
+                merged_videos.pop(rem_k, None)
             sisters[sid] = {
                 'id': sid,
-                'nombre': cat['nombre'],
-                'rol': cat['rol'],
-                'color': cat['color'],
-                'poster': cat['poster'],
-                'videos': cat['videos'],
+                'nombre': cur.get('nombre') or cat['nombre'],
+                'rol': cur.get('rol') or cat['rol'],
+                'color': cur.get('color') or cat['color'],
+                'poster': cur.get('poster') or cat['poster'],
+                'videos': merged_videos,
                 'st': cur.get('st', dict(cat['default_st'])),
                 'detalle': cur.get('detalle', cat['default_detalle']),
                 'updated_at': cur.get('updated_at', _now_iso()),
@@ -448,21 +471,31 @@ class SalaStore:
             raise ValueError('etiqueta is required')
 
         mode_clean = (modo or 'libre').strip().lower()[:24] or 'libre'
-        cat_videos = SISTER_CATALOG[sid]['videos']
+        with self._lock:
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                existing = self._mongo_db['sala_states'].find_one({'_id': sid}) or {}
+                existing_clean = {k: v for k, v in existing.items() if k != '_id'}
+            else:
+                existing_clean = self._read_local_states().get(sid, {})
+
+        custom_videos = existing_clean.get('videos') if isinstance(existing_clean.get('videos'), dict) else {}
+        cat_videos = dict(SISTER_CATALOG[sid]['videos'])
+        cat_videos.update(custom_videos)
         if mode_clean in cat_videos:
             preset = cat_videos[mode_clean]
-            resolved_color = _safe_color(color, preset['color'])
-            resolved_detalle = (detalle or '').strip()[:120] or preset['detalle']
-            resolved_video = _safe_video(sid, video if video is not None else mode_clean, mode_clean)
+            resolved_color = _safe_color(color, preset.get('color', SISTER_CATALOG[sid]['color']))
+            resolved_detalle = (detalle or '').strip()[:120] or preset.get('detalle', 'Estado propio')
+            resolved_video = _safe_video(sid, video if video is not None else mode_clean, mode_clean, custom_videos)
             icon_key = mode_clean if mode_clean in ('reposo', 'creando', 'trabajando', 'logrado') else 'libre'
         else:
             resolved_color = _safe_color(color, SISTER_CATALOG[sid]['color'])
             resolved_detalle = (detalle or '').strip()[:120] or 'Estado propio'
-            resolved_video = _safe_video(sid, video, mode_clean)
+            resolved_video = _safe_video(sid, video, mode_clean, custom_videos)
             icon_key = mode_clean if mode_clean in ('reposo', 'creando', 'trabajando', 'logrado') else 'libre'
 
         ts = _now_iso()
         new_doc = {
+            **existing_clean,
             'id': sid,
             'st': {
                 'modo': mode_clean,
@@ -502,6 +535,83 @@ class SalaStore:
                     self._append_jsonl(self.messages_file, notice)
 
         return {'ok': True, 'backend': self.backend, 'state': new_doc, 'notice': notice}
+
+    def update_profile(
+        self,
+        sister_id: str,
+        poster: str | None = None,
+        rol: str | None = None,
+        color: str | None = None,
+        emotions: dict | None = None,
+        remove_emotions: list[str] | None = None,
+    ) -> dict:
+        """Allow each sister to update her own profile photo, role, color, and custom emotions/videos."""
+        sid = (sister_id or '').strip().lower()
+        if sid not in VALID_SISTERS:
+            raise ValueError('sister must be nina, elemia, or chai')
+
+        with self._lock:
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                raw = self._mongo_db['sala_states'].find_one({'_id': sid}) or _default_states()[sid]
+                doc = {k: v for k, v in raw.items() if k != '_id'}
+            else:
+                states = self._read_local_states()
+                doc = dict(states.get(sid) or _default_states()[sid])
+
+            if poster is not None:
+                safe_p = _safe_media_url(poster, allow_data_image=True)
+                if not safe_p:
+                    raise ValueError('poster must be an https:// URL, /assets/sala/... path, or data:image/...')
+                doc['poster'] = safe_p
+
+            if rol is not None:
+                clean_rol = str(rol).strip()[:96]
+                if clean_rol:
+                    doc['rol'] = clean_rol
+
+            if color is not None:
+                doc['color'] = _safe_color(color, SISTER_CATALOG[sid]['color'])
+
+            custom_videos = dict(doc.get('videos') or {})
+            removed = set(doc.get('removed_videos') or [])
+
+            if isinstance(emotions, dict):
+                for raw_key, cfg in emotions.items():
+                    key = re.sub(r'[^a-z0-9_-]', '', str(raw_key).strip().lower())[:24]
+                    if not key or not isinstance(cfg, dict):
+                        continue
+                    label = str(cfg.get('label') or key.capitalize()).strip()[:40]
+                    v_url = cfg.get('url')
+                    safe_u = _safe_media_url(v_url, allow_data_image=False) if v_url else ''
+                    if v_url and not safe_u:
+                        raise ValueError(f'invalid video url for emotion {key}')
+                    custom_videos[key] = {
+                        'label': label,
+                        'url': safe_u or '',
+                        'color': _safe_color(cfg.get('color'), SISTER_CATALOG[sid]['color']),
+                        'detalle': str(cfg.get('detalle') or label).strip()[:100],
+                    }
+                    removed.discard(key)
+
+            if isinstance(remove_emotions, list):
+                for raw_key in remove_emotions:
+                    key = str(raw_key).strip().lower()
+                    if key:
+                        custom_videos.pop(key, None)
+                        removed.add(key)
+
+            doc['videos'] = custom_videos
+            doc['removed_videos'] = sorted(removed)
+            doc['updated_at'] = _now_iso()
+
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                self._mongo_db['sala_states'].replace_one({'_id': sid}, {'_id': sid, **doc}, upsert=True)
+            else:
+                states = self._read_local_states()
+                states[sid] = doc
+                self._write_local_states(states)
+
+        return {'ok': True, 'backend': self.backend, 'profile': doc}
 
     def post_message(
         self,

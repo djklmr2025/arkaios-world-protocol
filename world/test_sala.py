@@ -164,6 +164,20 @@ class SalaHTTPTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(any('Reunión privada de las tres' in m['texto'] for m in json.loads(body)['messages']))
 
+            # Autonomous profile photo + custom emotion update (only own sister allowed)
+            status, _, _ = self.req('POST', '/api/sala/profile', {
+                'sister': 'nina',
+                'poster': 'https://example.com/nina-new.webp',
+                'emotions': {'dj': {'label': 'Modo DJ', 'url': 'https://example.com/nina-dj.mp4', 'color': '#C2506E'}},
+            }, el_h)
+            self.assertEqual(status, 403)
+            status, _, _ = self.req('POST', '/api/sala/profile', {
+                'sister': 'nina',
+                'poster': 'https://example.com/nina-new.webp',
+                'emotions': {'dj': {'label': 'Modo DJ', 'url': 'https://example.com/nina-dj.mp4', 'color': '#C2506E'}},
+            }, ni_h)
+            self.assertEqual(status, 200)
+
             # Private messages NEVER leak into public /api/sala/state
             status, body, _ = self.req('GET', '/api/sala/state')
             self.assertEqual(status, 200)
@@ -171,6 +185,8 @@ class SalaHTTPTests(unittest.TestCase):
             self.assertNotIn(b'Reuni', body)
             snap = json.loads(body)
             self.assertTrue(snap['auth_enabled'])
+            self.assertEqual(snap['sisters']['nina']['poster'], 'https://example.com/nina-new.webp')
+            self.assertIn('dj', snap['sisters']['nina']['videos'])
             co_msgs = [m for m in snap['rooms']['grupal'] if m.get('texto') == 'Hola hermanas']
             self.assertIn('elemia', co_msgs[0]['visto'])
         finally:
