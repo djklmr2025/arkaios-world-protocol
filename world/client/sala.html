@@ -967,7 +967,15 @@
       else safeDel("sala_bearer_key");
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
+      actualizarBtnClave();
     });
+
+    function actualizarBtnClave() {
+      const has = Boolean((safeGet("sala_bearer_key") || "").trim());
+      $("btnAuthKey").textContent = has ? "🔑 Clave ✓" : "🔑 Clave";
+      $("btnAuthKey").classList.toggle("active", has);
+    }
+    actualizarBtnClave();
 
     async function cambiarEstado(payload) {
       const res = await fetch("/api/sala/status", {
@@ -975,8 +983,9 @@
         headers: authHeaders(),
         body: JSON.stringify(payload)
       });
-      if (res.status === 401) { pedirClave(); return; }
-      if (res.ok) await cargarEstado(false);
+      if (res.status === 401) { pedirClave(); return false; }
+      if (res.ok) { await cargarEstado(false); return true; }
+      return false;
     }
 
     async function enviarMensaje(sala, de, texto) {
@@ -985,8 +994,15 @@
         headers: authHeaders(),
         body: JSON.stringify({ sala, de, texto })
       });
-      if (res.status === 401) { pedirClave(); return; }
-      if (res.ok) await cargarEstado(true);
+      if (res.status === 401) { pedirClave(); return false; }
+      if (res.status === 403) {
+        $("senderSelect").value = "co";
+        const err = await res.json().catch(() => ({}));
+        alert("No se pudo enviar: " + (err.message || "tu llave no coincide con el remitente elegido (usa C.O.)."));
+        return false;
+      }
+      if (res.ok) { await cargarEstado(true); return true; }
+      return false;
     }
 
     $("composer").addEventListener("submit", async (ev) => {
@@ -994,9 +1010,11 @@
       const texto = $("entrada").value.trim();
       if (!texto) return;
       const de = $("senderSelect").value;
-      $("entrada").value = "";
-      $("entrada").style.height = "auto";
-      await enviarMensaje(salaActual, de, texto);
+      const ok = await enviarMensaje(salaActual, de, texto);
+      if (ok) {
+        $("entrada").value = "";
+        $("entrada").style.height = "auto";
+      }
     });
 
     $("entrada").addEventListener("keydown", (ev) => {
