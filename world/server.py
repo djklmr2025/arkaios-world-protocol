@@ -184,6 +184,10 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._send_json(HTTPStatus.OK, build_openapi_spec(f'{scheme}://{host}'))
             if url.path == '/api/sala/state':
                 return self._send_json(HTTPStatus.OK, active_sala_store.get_snapshot())
+            if url.path == '/api/sala/whoami':
+                return self._handle_sala_whoami()
+            if url.path == '/api/sala/archives':
+                return self._handle_sala_archives_get(parse_qs(url.query))
             if url.path == '/api/sala/private/channels':
                 return self._handle_private_channels()
             if url.path == '/api/sala/private/messages':
@@ -288,6 +292,8 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._handle_sala_message()
             if path == '/api/sala/read':
                 return self._handle_sala_read()
+            if path == '/api/sala/archive':
+                return self._handle_sala_archive()
             if path == '/api/sala/private/messages':
                 return self._handle_private_post()
             if path == '/api/chat/send':
@@ -411,6 +417,83 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._error(HTTPStatus.FORBIDDEN, 'not_a_member', str(exc))
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, 'bad_private_message', str(exc))
+
+        def _handle_sala_whoami(self):
+            enabled = auth_is_enabled()
+            if not enabled:
+                return self._send_json(HTTPStatus.OK, {
+                    'ok': True,
+                    'auth_enabled': False,
+                    'identity': 'co',
+                    'is_co': True,
+                    'can_archive': True,
+                })
+            who = authenticate_sala_bearer(self.headers.get('Authorization'))
+            return self._send_json(HTTPStatus.OK, {
+                'ok': True,
+                'auth_enabled': True,
+                'identity': who,
+                'is_co': who == 'co',
+                'can_archive': who == 'co' or who in VALID_SISTERS,
+            })
+
+        def _handle_sala_archive(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                actor = 'co'
+                if auth_is_enabled():
+                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if who != 'co':
+                        if who not in VALID_SISTERS:
+                            return self._error(HTTPStatus.FORBIDDEN, 'forbidden', 'only C.O. or sisters under C.O. order can archive')
+                        if not bool(data.get('orden_co')):
+                            return self._error(
+                                HTTPStatus.FORBIDDEN,
+                                'orden_co_required',
+                                'sisters can only archive under explicit C.O. order (orden_co: true)',
+                            )
+                    actor = who
+                res = active_sala_store.archive_messages(
+                    sala=str(data.get('sala') or 'grupal'),
+                    archived_by=actor,
+                    motivo=data.get('motivo'),
+                )
+                return self._send_json(HTTPStatus.OK, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_archive', str(exc))
+
+        def _handle_sala_archives_get(self, query):
+            if auth_is_enabled():
+                who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                if who is None:
+                    return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                if who != 'co' and who not in VALID_SISTERS:
+                    return self._error(HTTPStatus.FORBIDDEN, 'forbidden', 'unauthorized identity')
+            archive_id = ((query.get('id') or [''])[0]).strip()
+            if archive_id:
+                try:
+                    doc = active_sala_store.get_archive(archive_id)
+                except ValueError as exc:
+                    return self._error(HTTPStatus.BAD_REQUEST, 'bad_archive_id', str(exc))
+                if doc is None:
+                    return self._error(HTTPStatus.NOT_FOUND, 'archive_not_found', 'archive not found')
+                return self._send_json(HTTPStatus.OK, {'ok': True, 'backend': active_sala_store.backend, 'archive': doc})
+            sala = ((query.get('sala') or [''])[0]).strip() or None
+            try:
+                limit = int((query.get('limit') or ['30'])[0])
+            except ValueError:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_limit', 'limit must be an integer')
+            try:
+                return self._send_json(HTTPStatus.OK, active_sala_store.list_archives(sala=sala, limit=limit))
+            except ValueError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala', str(exc))
 
         def _handle_sala_read(self):
             length = int(self.headers.get('Content-Length') or 0)

@@ -41,6 +41,7 @@ PRIVATE_CHANNELS = {
 }
 HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{3,8}$')
 CSS_VAR_RE = re.compile(r'^var\(--[a-z0-9-]+\)$')
+ARCHIVE_ID_RE = re.compile(r'^arch_[a-zA-Z0-9_-]{4,64}$')
 
 SISTER_CATALOG = {
     'nina': {
@@ -336,6 +337,7 @@ class SalaStore:
         self.states_file = self.state_dir / 'sala_states.json'
         self.messages_file = self.state_dir / 'sala_messages.jsonl'
         self.private_file = self.state_dir / 'sala_private_messages.jsonl'
+        self.archives_dir = self.state_dir / 'cache_archives'
         self._lock = threading.Lock()
         self._mongo_client = None
         self._mongo_db = None
@@ -371,13 +373,15 @@ class SalaStore:
                     if states_col.find_one({'_id': sid}) is None:
                         states_col.insert_one({'_id': sid, **doc})
                 msgs_col = self._mongo_db['sala_messages']
-                if msgs_col.count_documents({}) == 0:
+                archives_col = self._mongo_db['sala_archives']
+                if msgs_col.count_documents({}) == 0 and archives_col.count_documents({}) == 0:
                     msgs_col.insert_many([{'_id': m['id'], **m} for m in _seed_messages()])
                 return
 
             if not self.states_file.is_file():
                 self._write_local_states(_default_states())
-            if not self.messages_file.is_file():
+            has_archives = self.archives_dir.is_dir() and any(self.archives_dir.glob('arch_*.json'))
+            if not self.messages_file.is_file() and not has_archives:
                 with self.messages_file.open('w', encoding='utf-8') as fh:
                     for m in _seed_messages():
                         fh.write(json.dumps(m, ensure_ascii=False) + '\n')
@@ -401,7 +405,7 @@ class SalaStore:
         tmp.write_text(json.dumps(states, ensure_ascii=False, indent=2), encoding='utf-8')
         tmp.replace(self.states_file)
 
-    def _read_jsonl(self, path: Path, limit: int = 300) -> list[dict]:
+    def _read_all_jsonl(self, path: Path) -> list[dict]:
         if not path.is_file():
             return []
         out = []
@@ -416,7 +420,10 @@ class SalaStore:
                     continue
         except Exception:
             return []
-        return out[-limit:]
+        return out
+
+    def _read_jsonl(self, path: Path, limit: int = 300) -> list[dict]:
+        return self._read_all_jsonl(path)[-limit:]
 
     def _write_jsonl(self, path: Path, rows: list[dict]) -> None:
         tmp = path.with_suffix('.jsonl.tmp')
@@ -715,6 +722,205 @@ class SalaStore:
                     self._write_jsonl(self.messages_file, rows)
 
         return {'ok': True, 'sala': room, 'reader': who, 'updated': updated}
+
+    # ---------------- Cache / Archive (hide visible chat, keep task context) ----------------
+
+    def _write_local_archive(self, archive_doc: dict) -> Path:
+        self.archives_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.archives_dir / f"{archive_doc['id']}.json"
+        tmp = dest.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(archive_doc, ensure_ascii=False, indent=2), encoding='utf-8')
+        tmp.replace(dest)
+        return dest
+
+    def archive_messages(
+        self,
+        sala: str = 'grupal',
+        archived_by: str = 'co',
+        motivo: str | None = None,
+    ) -> dict:
+        """Move visible messages from one room (or 'all') into cache/archive storage.
+
+        Messages are never deleted permanently: they are moved out of the public
+        view into MongoDB 'sala_archives' and/or local 'cache_archives/*.json' so
+        task context stays recoverable for C.O. and the sisters.
+        """
+        room = (sala or 'grupal').strip().lower()
+        if room != 'all' and room not in VALID_ROOMS:
+            raise ValueError('sala must be all, grupal, nina, elemia, chai, or nora')
+
+        actor = (archived_by or 'co').strip().lower()
+        if actor not in DEFAULT_AUTHORS:
+            raise ValueError('archived_by must be a valid Sala identity')
+
+        reason = (motivo or '').strip()[:240] or 'Limpieza de vista por orden de C.O.'
+        ts = _now_iso()
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
+        archive_id = f'arch_{stamp}_{room}_{uuid.uuid4().hex[:6]}'
+
+        with self._lock:
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                query = {} if room == 'all' else {'sala': room}
+                cursor = self._mongo_db['sala_messages'].find(query, {'_id': 0}).sort('ts', 1)
+                to_archive = list(cursor)
+                if not to_archive:
+                    return {
+                        'ok': True,
+                        'backend': self.backend,
+                        'archive_id': None,
+                        'sala': room,
+                        'archived_by': actor,
+                        'archived_at': ts,
+                        'archived_count': 0,
+                        'rooms_included': [],
+                        'message': 'No hay mensajes visibles para archivar.',
+                    }
+                archive_doc = {
+                    'id': archive_id,
+                    'sala': room,
+                    'archived_by': actor,
+                    'archived_by_name': DEFAULT_AUTHORS[actor],
+                    'motivo': reason,
+                    'archived_at': ts,
+                    'count': len(to_archive),
+                    'rooms_included': sorted({str(m.get('sala') or 'grupal') for m in to_archive}),
+                    'messages': to_archive,
+                }
+                self._mongo_db['sala_archives'].insert_one({'_id': archive_id, **archive_doc})
+                self._mongo_db['sala_messages'].delete_many(query)
+                try:
+                    self._write_local_archive(archive_doc)
+                except Exception:
+                    pass
+            else:
+                all_rows = self._read_all_jsonl(self.messages_file)
+                if room == 'all':
+                    to_archive = all_rows
+                    remaining = []
+                else:
+                    to_archive = [r for r in all_rows if r.get('sala') == room]
+                    remaining = [r for r in all_rows if r.get('sala') != room]
+
+                if not to_archive:
+                    return {
+                        'ok': True,
+                        'backend': self.backend,
+                        'archive_id': None,
+                        'sala': room,
+                        'archived_by': actor,
+                        'archived_at': ts,
+                        'archived_count': 0,
+                        'rooms_included': [],
+                        'message': 'No hay mensajes visibles para archivar.',
+                    }
+
+                archive_doc = {
+                    'id': archive_id,
+                    'sala': room,
+                    'archived_by': actor,
+                    'archived_by_name': DEFAULT_AUTHORS[actor],
+                    'motivo': reason,
+                    'archived_at': ts,
+                    'count': len(to_archive),
+                    'rooms_included': sorted({str(m.get('sala') or 'grupal') for m in to_archive}),
+                    'messages': to_archive,
+                }
+                self._write_local_archive(archive_doc)
+                self._write_jsonl(self.messages_file, remaining)
+
+        return {
+            'ok': True,
+            'backend': self.backend,
+            'archive_id': archive_id,
+            'sala': room,
+            'archived_by': actor,
+            'archived_at': ts,
+            'archived_count': len(to_archive),
+            'rooms_included': archive_doc['rooms_included'],
+            'cache_file': f'cache_archives/{archive_id}.json',
+        }
+
+    def list_archives(self, sala: str | None = None, limit: int = 30) -> dict:
+        """List archived chat snapshots (metadata only, newest first)."""
+        room_filter = (sala or '').strip().lower()
+        if room_filter and room_filter != 'all' and room_filter not in VALID_ROOMS:
+            raise ValueError('invalid sala filter')
+        safe_limit = max(1, min(int(limit), 100))
+
+        items: list[dict] = []
+        with self._lock:
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                query = {}
+                if room_filter and room_filter != 'all':
+                    query = {'$or': [{'sala': room_filter}, {'rooms_included': room_filter}]}
+                cursor = (
+                    self._mongo_db['sala_archives']
+                    .find(query, {'_id': 0, 'messages': {'$slice': -1}})
+                    .sort('archived_at', -1)
+                    .limit(safe_limit)
+                )
+                for doc in cursor:
+                    last_msgs = doc.get('messages') or []
+                    preview = str(last_msgs[-1].get('texto') or '')[:120] if last_msgs else ''
+                    items.append({
+                        'id': doc.get('id'),
+                        'sala': doc.get('sala'),
+                        'archived_by': doc.get('archived_by'),
+                        'archived_by_name': doc.get('archived_by_name'),
+                        'motivo': doc.get('motivo', ''),
+                        'archived_at': doc.get('archived_at'),
+                        'count': doc.get('count', 0),
+                        'rooms_included': doc.get('rooms_included', []),
+                        'preview': preview,
+                    })
+            else:
+                if self.archives_dir.is_dir():
+                    files = sorted(self.archives_dir.glob('arch_*.json'), reverse=True)
+                    for path in files:
+                        try:
+                            doc = json.loads(path.read_text(encoding='utf-8'))
+                        except Exception:
+                            continue
+                        if room_filter and room_filter != 'all':
+                            if doc.get('sala') != room_filter and room_filter not in (doc.get('rooms_included') or []):
+                                continue
+                        msgs = doc.get('messages') or []
+                        preview = str(msgs[-1].get('texto') or '')[:120] if msgs else ''
+                        items.append({
+                            'id': doc.get('id'),
+                            'sala': doc.get('sala'),
+                            'archived_by': doc.get('archived_by'),
+                            'archived_by_name': doc.get('archived_by_name'),
+                            'motivo': doc.get('motivo', ''),
+                            'archived_at': doc.get('archived_at'),
+                            'count': doc.get('count', len(msgs)),
+                            'rooms_included': doc.get('rooms_included', []),
+                            'preview': preview,
+                        })
+                        if len(items) >= safe_limit:
+                            break
+
+        return {
+            'ok': True,
+            'backend': self.backend,
+            'archives': items,
+            'ts': _now_iso(),
+        }
+
+    def get_archive(self, archive_id: str) -> dict | None:
+        """Read a full archived chat snapshot by archive_id to recover task context."""
+        clean_id = (archive_id or '').strip()
+        if not ARCHIVE_ID_RE.match(clean_id):
+            raise ValueError('invalid archive_id')
+
+        with self._lock:
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                doc = self._mongo_db['sala_archives'].find_one({'_id': clean_id}, {'_id': 0})
+                return doc
+            path = self.archives_dir / f'{clean_id}.json'
+            if not path.is_file():
+                return None
+            return json.loads(path.read_text(encoding='utf-8'))
 
     # ---------------- Private Sister Bus (24/7, sisters only) ----------------
 

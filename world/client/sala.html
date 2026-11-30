@@ -632,11 +632,19 @@
       <a class="top-link" href="/map">Mapa</a>
     </header>
 
-    <form id="authBar" hidden style="display:none;gap:8px;align-items:center;padding:8px 14px;background:var(--panel);border:1px solid var(--acento);border-radius:12px;">
-      <span style="font-size:.8rem;color:var(--texto-suave);">Llave de acceso (SALA_KEY_CO):</span>
-      <input type="password" id="authInput" placeholder="Pega tu SALA_KEY_CO aquí…" style="flex:1;min-width:160px;background:var(--panel-2);color:var(--texto);border:1px solid var(--borde);border-radius:8px;padding:6px 10px;font-size:.82rem;" />
-      <button type="submit" class="btn-libre" style="margin-left:0;">Guardar</button>
-      <button type="button" id="authCancel" class="top-btn">Cerrar</button>
+    <form id="authBar" hidden style="display:none;flex-direction:column;gap:8px;padding:10px 14px;background:var(--panel);border:1px solid var(--acento);border-radius:12px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;">
+        <label for="authInput" style="font-size:.8rem;color:var(--texto-suave);">Llave de acceso (SALA_KEY_CO):</label>
+        <input type="password" id="authInput" placeholder="Pega tu SALA_KEY_CO aquí…" style="flex:1;min-width:160px;background:var(--panel-2);color:var(--texto);border:1px solid var(--borde);border-radius:8px;padding:6px 10px;font-size:.82rem;" />
+        <button type="submit" class="btn-libre" style="margin-left:0;">Guardar</button>
+        <button type="button" id="authCancel" class="top-btn">Cerrar</button>
+      </div>
+      <div id="coArchiveTools" hidden style="display:none;flex-wrap:wrap;gap:8px;align-items:center;padding-top:8px;border-top:1px dashed var(--borde);width:100%;">
+        <span style="font-size:.76rem;color:var(--texto-suave);margin-right:auto;">🔒 Control privado C.O. · Archivar chat en caché (oculta la vista sin perder contexto):</span>
+        <button type="button" id="btnArchiveRoom" class="top-btn" style="border-color:var(--elemia);color:var(--elemia);">🧹 Archivar esta sala</button>
+        <button type="button" id="btnArchiveAll" class="top-btn" style="border-color:#C2506E;color:#C2506E;">📦 Archivar todas</button>
+        <span id="archiveStatus" style="font-size:.75rem;color:var(--texto-suave);width:100%;" hidden></span>
+      </div>
     </form>
 
     <div class="app">
@@ -825,7 +833,9 @@
       lastMsgSignature = sig;
       const box = $("mensajes");
       const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-      box.innerHTML = arr.map(burbujaHTML).join("");
+      box.innerHTML = arr.length
+        ? arr.map(burbujaHTML).join("")
+        : `<div class="aviso">Sala limpia · lista para una nueva tarea</div>`;
       if (forceScroll || nearBottom) {
         box.scrollTop = box.scrollHeight;
       }
@@ -918,7 +928,7 @@
           badge.textContent = "Local JSON";
           badge.classList.remove("mongo");
         }
-        $("btnAuthKey").hidden = !data.auth_enabled;
+        $("btnAuthKey").hidden = !data.auth_enabled && !coVerified;
         pintarLista(false);
         pintarEncabezado();
         pintarMensajes(forceScroll);
@@ -949,6 +959,75 @@
     }
 
     let pendingSendAfterAuth = false;
+    let coVerified = false;
+
+    async function verificarIdentidadCO() {
+      try {
+        const res = await fetch("/api/sala/whoami", {
+          headers: authHeaders(),
+          cache: "no-store"
+        });
+        if (!res.ok) {
+          coVerified = false;
+        } else {
+          const info = await res.json();
+          coVerified = Boolean(info.ok && info.is_co);
+        }
+      } catch (_) {
+        coVerified = false;
+      }
+      const box = $("coArchiveTools");
+      if (box) {
+        box.hidden = !coVerified;
+        box.style.display = coVerified ? "flex" : "none";
+      }
+      if ($("btnAuthKey") && coVerified) {
+        $("btnAuthKey").hidden = false;
+      }
+      return coVerified;
+    }
+
+    async function archivarSalaEnCache(scope) {
+      if (!coVerified) return;
+      const etiqueta = scope === "all"
+        ? "TODAS las salas"
+        : (SALAS[scope] ? SALAS[scope].nombre : scope);
+      const ok = window.confirm(
+        `¿Archivar en caché los mensajes visibles de ${etiqueta}?\n\n` +
+        `No se pierden: quedan guardados en los archivos de caché para mantener el contexto de las tareas, y la pantalla quedará limpia.`
+      );
+      if (!ok) return;
+      const st = $("archiveStatus");
+      if (st) {
+        st.hidden = false;
+        st.textContent = "Archivando en caché…";
+      }
+      try {
+        const res = await fetch("/api/sala/archive", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            sala: scope,
+            motivo: "Limpieza manual desde control privado de C.O."
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          if (st) st.textContent = "No se pudo archivar: " + (data.message || `HTTP ${res.status}`);
+          return;
+        }
+        if (st) {
+          st.textContent = data.archived_count > 0
+            ? `✓ ${data.archived_count} mensaje(s) movidos a caché (${data.archive_id}).`
+            : "La sala ya estaba limpia (0 mensajes visibles).";
+        }
+        lastMsgSignature = "";
+        lastListSignature = "";
+        await cargarEstado(true);
+      } catch (err) {
+        if (st) st.textContent = "Error de red al archivar.";
+      }
+    }
 
     function cargarClaveDesdeHash() {
       try {
@@ -977,8 +1056,19 @@
       }
       $("authInput").value = safeGet("sala_bearer_key") || "";
       $("authInput").focus();
+      verificarIdentidadCO();
     }
-    $("btnAuthKey").addEventListener("click", () => pedirClave("Llave de acceso (SALA_KEY_CO):"));
+    $("btnAuthKey").addEventListener("click", () => {
+      const bar = $("authBar");
+      if (!bar.hidden) {
+        bar.hidden = true;
+        bar.style.display = "none";
+        return;
+      }
+      pedirClave("Llave de acceso (SALA_KEY_CO):");
+    });
+    $("btnArchiveRoom").addEventListener("click", () => archivarSalaEnCache(salaActual));
+    $("btnArchiveAll").addEventListener("click", () => archivarSalaEnCache("all"));
     $("authCancel").addEventListener("click", () => {
       pendingSendAfterAuth = false;
       $("authBar").hidden = true;
@@ -992,6 +1082,7 @@
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
       actualizarBtnClave();
+      await verificarIdentidadCO();
       if (clean && pendingSendAfterAuth) {
         pendingSendAfterAuth = false;
         const texto = $("entrada").value.trim();
@@ -1181,6 +1272,7 @@
     $("btnNextTrack").addEventListener("click", () => playTrack(trackIdx + 1));
     audio.addEventListener("ended", () => playTrack(trackIdx + 1));
 
+    verificarIdentidadCO();
     cargarEstado(true);
     setInterval(() => cargarEstado(false), 3000);
   </script>

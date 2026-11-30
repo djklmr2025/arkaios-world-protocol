@@ -138,6 +138,40 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                     'responses': {'200': {'description': 'Lectura registrada'}},
                 }
             },
+            '/api/sala/archive': {
+                'post': {
+                    'operationId': 'archiveSalaMessages',
+                    'summary': 'Archivar mensajes visibles en caché (blanquear vista sin perder contexto). Solo C.O. o hermanas con orden_co=true.',
+                    'requestBody': {
+                        'required': True,
+                        'content': {
+                            'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'properties': {
+                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora', 'all'], 'default': 'grupal'},
+                                        'motivo': {'type': 'string'},
+                                        'orden_co': {'type': 'boolean', 'description': 'Requerido en true si lo ejecuta una hermana bajo orden explícita de C.O.'},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    'responses': {'200': {'description': 'Mensajes movidos a caché/archivo'}},
+                }
+            },
+            '/api/sala/archives': {
+                'get': {
+                    'operationId': 'getSalaArchives',
+                    'summary': 'Listar o leer sesiones archivadas en caché para recuperar contexto de tareas',
+                    'parameters': [
+                        {'name': 'id', 'in': 'query', 'required': False, 'schema': {'type': 'string'}},
+                        {'name': 'sala', 'in': 'query', 'required': False, 'schema': {'type': 'string'}},
+                        {'name': 'limit', 'in': 'query', 'required': False, 'schema': {'type': 'integer', 'default': 30}},
+                    ],
+                    'responses': {'200': {'description': 'Lista de archivos o archivo completo por id'}},
+                }
+            },
             '/api/sala/private/channels': {
                 'get': {
                     'operationId': 'listPrivateChannels',
@@ -253,6 +287,40 @@ MCP_TOOLS = [
             },
         },
     },
+    {
+        'name': 'sala_archive_messages',
+        'description': 'Blanquear la vista de una sala (o "all") moviendo los mensajes a caché/archivo sin perder contexto. Solo C.O. o hermanas con orden_co=true bajo instrucción directa de C.O.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora', 'all'], 'default': 'grupal'},
+                'motivo': {'type': 'string'},
+                'orden_co': {'type': 'boolean', 'description': 'Debe ser true cuando una hermana archiva por orden explícita de C.O.'},
+            },
+        },
+    },
+    {
+        'name': 'sala_list_archives',
+        'description': 'Listar los archivos de conversaciones guardadas en caché para consultar contexto de tareas anteriores.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'sala': {'type': 'string'},
+                'limit': {'type': 'integer', 'default': 30},
+            },
+        },
+    },
+    {
+        'name': 'sala_get_archive',
+        'description': 'Leer los mensajes completos de un archivo en caché por su archive_id para recuperar contexto.',
+        'inputSchema': {
+            'type': 'object',
+            'required': ['archive_id'],
+            'properties': {
+                'archive_id': {'type': 'string'},
+            },
+        },
+    },
 ]
 
 
@@ -342,6 +410,28 @@ def handle_mcp_jsonrpc(payload: dict, auth_header: str | None, store: SalaStore)
                     channel=args.get('channel'),
                     to_sister=args.get('to'),
                 )
+            elif name == 'sala_archive_messages':
+                if auth_is_enabled():
+                    if who != 'co':
+                        if who not in VALID_SISTERS:
+                            raise PermissionError('only C.O. or sisters under C.O. order can archive')
+                        if not bool(args.get('orden_co')):
+                            raise PermissionError('sisters must pass orden_co=true only under explicit C.O. order')
+                result_obj = store.archive_messages(
+                    sala=str(args.get('sala') or 'grupal'),
+                    archived_by=who or 'co',
+                    motivo=args.get('motivo'),
+                )
+            elif name == 'sala_list_archives':
+                result_obj = store.list_archives(
+                    sala=args.get('sala'),
+                    limit=int(args.get('limit') or 30),
+                )
+            elif name == 'sala_get_archive':
+                doc = store.get_archive(str(args.get('archive_id') or ''))
+                if doc is None:
+                    raise ValueError('archive not found')
+                result_obj = {'ok': True, 'archive': doc}
             else:
                 return 200, {
                     'jsonrpc': '2.0',

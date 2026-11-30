@@ -254,6 +254,131 @@ class SalaHTTPTests(unittest.TestCase):
                 else:
                     os.environ[k] = old
 
+    def test_archive_to_cache_and_permissions(self):
+        import os
+        from sala_store import SalaStore
+
+        env_keys = {
+            'SALA_KEY_CO': 'test_key_co_arch',
+            'SALA_KEY_ELEMIA': 'test_key_elemia_arch',
+            'SALA_KEY_NINA': 'test_key_nina_arch',
+        }
+        prev = {k: os.environ.get(k) for k in env_keys}
+        os.environ.update(env_keys)
+        try:
+            co_h = {'Authorization': 'Bearer test_key_co_arch'}
+            el_h = {'Authorization': 'Bearer test_key_elemia_arch'}
+
+            # 1. whoami distinguishes public vs sister vs C.O.
+            status, body, _ = self.req('GET', '/api/sala/whoami')
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['is_co'])
+
+            status, body, _ = self.req('GET', '/api/sala/whoami', extra_headers=el_h)
+            self.assertEqual(status, 200)
+            info_el = json.loads(body)
+            self.assertEqual(info_el['identity'], 'elemia')
+            self.assertFalse(info_el['is_co'])
+
+            status, body, _ = self.req('GET', '/api/sala/whoami', extra_headers=co_h)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)['is_co'])
+
+            # 2. Post a task message in grupal
+            status, _, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'de': 'co',
+                'texto': 'Contexto importante de tarea Alpha-99',
+            }, co_h)
+            self.assertEqual(status, 201)
+
+            # 3. Unauthenticated cannot archive or read archives
+            status, _, _ = self.req('POST', '/api/sala/archive', {'sala': 'grupal'})
+            self.assertEqual(status, 401)
+            status, _, _ = self.req('GET', '/api/sala/archives')
+            self.assertEqual(status, 401)
+
+            # 4. Sister WITHOUT orden_co=true is forbidden (403)
+            status, _, _ = self.req('POST', '/api/sala/archive', {'sala': 'grupal'}, el_h)
+            self.assertEqual(status, 403)
+
+            # 5. Sister WITH orden_co=true archives grupal cleanly
+            status, body, _ = self.req('POST', '/api/sala/archive', {
+                'sala': 'grupal',
+                'orden_co': True,
+                'motivo': 'Orden directa de C.O.',
+            }, el_h)
+            self.assertEqual(status, 200, body)
+            arch_res = json.loads(body)
+            self.assertTrue(arch_res['ok'])
+            self.assertGreaterEqual(arch_res['archived_count'], 1)
+            arch_id = arch_res['archive_id']
+            self.assertTrue(arch_id.startswith('arch_'))
+
+            # 6. Public snapshot now has grupal completely blank (context hidden from view)
+            status, body, _ = self.req('GET', '/api/sala/state')
+            self.assertEqual(status, 200)
+            snap = json.loads(body)
+            self.assertEqual(snap['rooms']['grupal'], [])
+            self.assertNotIn(b'Alpha-99', body)
+
+            # 7. Task context is preserved in cache_archives and readable by C.O. & sisters
+            status, body, _ = self.req('GET', '/api/sala/archives?sala=grupal', extra_headers=el_h)
+            self.assertEqual(status, 200)
+            listed = json.loads(body)['archives']
+            self.assertEqual(listed[0]['id'], arch_id)
+            self.assertEqual(listed[0]['archived_by'], 'elemia')
+
+            status, body, _ = self.req('GET', f'/api/sala/archives?id={arch_id}', extra_headers=co_h)
+            self.assertEqual(status, 200)
+            full_arch = json.loads(body)['archive']
+            self.assertTrue(any('Alpha-99' in m['texto'] for m in full_arch['messages']))
+
+            # Path traversal rejected
+            status, _, _ = self.req('GET', '/api/sala/archives?id=../sala_states', extra_headers=co_h)
+            self.assertEqual(status, 400)
+
+            # 8. C.O. can archive ALL remaining rooms directly without orden_co flag
+            status, body, _ = self.req('POST', '/api/sala/archive', {'sala': 'all'}, co_h)
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(json.loads(body)['archived_count'], 1)
+
+            status, body, _ = self.req('GET', '/api/sala/state')
+            snap_all = json.loads(body)
+            for r in ('grupal', 'nina', 'elemia', 'chai', 'nora'):
+                self.assertEqual(snap_all['rooms'][r], [])
+
+            # 9. Re-instantiating SalaStore does NOT re-seed after archival
+            reopened = SalaStore(Path(self.tmp.name))
+            try:
+                snap_reopened = reopened.get_snapshot()
+                self.assertEqual(snap_reopened['rooms']['grupal'], [])
+            finally:
+                reopened.close()
+
+            # 10. MCP tools work for listing & reading archived context
+            status, body, _ = self.req(
+                'POST',
+                '/mcp',
+                {
+                    'jsonrpc': '2.0',
+                    'id': 10,
+                    'method': 'tools/call',
+                    'params': {'name': 'sala_get_archive', 'arguments': {'archive_id': arch_id}},
+                },
+                el_h,
+            )
+            self.assertEqual(status, 200)
+            mcp_res = json.loads(body)['result']
+            self.assertFalse(mcp_res['isError'])
+            self.assertIn('Alpha-99', mcp_res['content'][0]['text'])
+        finally:
+            for k, old in prev.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
 
 if __name__ == '__main__':
     unittest.main()
