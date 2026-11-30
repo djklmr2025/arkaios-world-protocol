@@ -630,6 +630,13 @@
       <a class="top-link" href="/map">Mapa</a>
     </header>
 
+    <form id="authBar" hidden style="display:none;gap:8px;align-items:center;padding:8px 14px;background:var(--panel);border:1px solid var(--acento);border-radius:12px;">
+      <span style="font-size:.8rem;color:var(--texto-suave);">Llave de acceso (SALA_KEY_CO):</span>
+      <input type="password" id="authInput" placeholder="Pega tu SALA_KEY_CO aquí…" style="flex:1;min-width:160px;background:var(--panel-2);color:var(--texto);border:1px solid var(--borde);border-radius:8px;padding:6px 10px;font-size:.82rem;" />
+      <button type="submit" class="btn-libre" style="margin-left:0;">Guardar</button>
+      <button type="button" id="authCancel" class="top-btn">Cerrar</button>
+    </form>
+
     <div class="app">
       <!-- Columna izquierda: chats con mini videos en vivo -->
       <aside class="col-chats" aria-label="Conversaciones">
@@ -917,23 +924,46 @@
       }
     }
 
+    const _memStore = {};
+    function safeGet(k) {
+      try { return localStorage.getItem(k); } catch (_) { return _memStore[k] ?? null; }
+    }
+    function safeSet(k, v) {
+      _memStore[k] = v;
+      try { localStorage.setItem(k, v); } catch (_) {}
+    }
+    function safeDel(k) {
+      delete _memStore[k];
+      try { localStorage.removeItem(k); } catch (_) {}
+    }
+
     function authHeaders() {
       const h = { "Content-Type": "application/json" };
-      const k = (localStorage.getItem("sala_bearer_key") || "").trim();
+      const k = (safeGet("sala_bearer_key") || "").trim();
       if (k) h["Authorization"] = "Bearer " + k;
       return h;
     }
 
     function pedirClave() {
-      const cur = localStorage.getItem("sala_bearer_key") || "";
-      const val = window.prompt("Ingresa tu llave de acceso (SALA_KEY_CO) para escribir en la sala:", cur);
-      if (val !== null) {
-        const clean = val.trim();
-        if (clean) localStorage.setItem("sala_bearer_key", clean);
-        else localStorage.removeItem("sala_bearer_key");
-      }
+      const bar = $("authBar");
+      bar.hidden = false;
+      bar.style.display = "flex";
+      $("authInput").value = safeGet("sala_bearer_key") || "";
+      $("authInput").focus();
     }
     $("btnAuthKey").addEventListener("click", pedirClave);
+    $("authCancel").addEventListener("click", () => {
+      $("authBar").hidden = true;
+      $("authBar").style.display = "none";
+    });
+    $("authBar").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const clean = $("authInput").value.trim();
+      if (clean) safeSet("sala_bearer_key", clean);
+      else safeDel("sala_bearer_key");
+      $("authBar").hidden = true;
+      $("authBar").style.display = "none";
+    });
 
     async function cambiarEstado(payload) {
       const res = await fetch("/api/sala/status", {
@@ -1038,18 +1068,18 @@
     $("btnTheme").addEventListener("click", () => {
       const cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
       document.documentElement.setAttribute("data-theme", cur);
-      localStorage.setItem("sala_theme", cur);
+      safeSet("sala_theme", cur);
     });
     $("btnChimenea").addEventListener("click", () => {
       const on = document.documentElement.getAttribute("data-chimenea") === "on" ? "off" : "on";
       document.documentElement.setAttribute("data-chimenea", on);
       $("btnChimenea").classList.toggle("active", on === "on");
-      localStorage.setItem("sala_chimenea", on);
+      safeSet("sala_chimenea", on);
     });
-    if (localStorage.getItem("sala_theme")) {
-      document.documentElement.setAttribute("data-theme", localStorage.getItem("sala_theme"));
+    if (safeGet("sala_theme")) {
+      document.documentElement.setAttribute("data-theme", safeGet("sala_theme"));
     }
-    if (localStorage.getItem("sala_chimenea") === "on") {
+    if (safeGet("sala_chimenea") === "on") {
       document.documentElement.setAttribute("data-chimenea", "on");
       $("btnChimenea").classList.add("active");
     }
