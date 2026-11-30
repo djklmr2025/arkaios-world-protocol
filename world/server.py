@@ -30,12 +30,21 @@ from store import World  # noqa: E402
 from agents_autonomy import AgentsController  # noqa: E402
 from chat_system import init_db as init_chat_db  # noqa: E402
 from feedback_system import init_db as init_feedback_db  # noqa: E402
+from sala_store import (  # noqa: E402
+    SalaStore,
+    VALID_SISTERS,
+    auth_is_enabled,
+    authenticate_sala_bearer,
+)
 from visitor_sessions import VisitorSessions  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DEFINITION = HERE / 'world.json'
 CLIENT_HTML = HERE / 'client' / 'index.html'
+SALA_HTML = HERE / 'client' / 'sala.html'
 PAGES = {  # extra static files the client serves, with their content type
+    '/sala': (SALA_HTML, 'text/html; charset=utf-8'),
+    '/world': (CLIENT_HTML, 'text/html; charset=utf-8'),
     '/simulacion': (HERE / 'client' / 'simulacion.html', 'text/html; charset=utf-8'),
     '/sim/apartment-map.js': (HERE / 'client' / 'apartment-map.js', 'application/javascript; charset=utf-8'),
     '/ecosystem': (HERE / 'client' / 'ecosystem-viewer.html', 'text/html; charset=utf-8'),
@@ -44,8 +53,10 @@ PAGES = {  # extra static files the client serves, with their content type
 }
 ASSETS_DIR = HERE / 'client' / 'assets'
 ASSET_RE = re.compile(r'^/assets/([a-z_]{1,24})\.(png|webp|mp4)$')
+SALA_ASSET_RE = re.compile(r'^/assets/sala/(elemia|nina|chai)/([a-z0-9_-]{1,40})\.(mp4|webp|png|jpg)$')
 LOOPBACK = '127.0.0.1'
 MAX_BODY = 4096
+MAX_SALA_BODY = 16384
 RATE_WINDOW_S = 10.0
 RATE_MAX_ACTIONS = 20
 SSE_WAIT_S = 15.0
@@ -57,6 +68,8 @@ def client_version() -> str:
     """Changes when the page, any asset or the server process changes: open pages reload."""
     digest = hashlib.sha256(BOOT_ID.encode())
     for path in [CLIENT_HTML, *(page for page, _ in PAGES.values()), *sorted(ASSETS_DIR.glob('*.png'))]:
+        if not path.is_file():
+            continue
         st = path.stat()
         digest.update(f'{path.name}:{st.st_mtime_ns}:{st.st_size};'.encode())
     return digest.hexdigest()[:16]
@@ -85,12 +98,13 @@ def _allow_external() -> bool:
             or os.environ.get('ARKAIOS_ALLOW_TAILSCALE', '0') == '1')
 
 
-def make_handler(world: World, port: int, agents_controller: AgentsController = None):
+def make_handler(world: World, port: int, agents_controller: AgentsController = None, sala_store: SalaStore = None):
     allowed_hosts = {f'{LOOPBACK}:{port}', f'localhost:{port}', f'100.89.203.88:{port}', f'100.90.81.75:{port}'}
     allow_external = _allow_external()
     limiter = RateLimiter(RATE_WINDOW_S, RATE_MAX_ACTIONS)
     feedback_limiter = RateLimiter(60.0, 6)
     visitor_sessions = VisitorSessions()
+    active_sala_store = sala_store if sala_store is not None else SalaStore(world.state_dir)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'ArkaiosWorld/0.1'
@@ -147,14 +161,25 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return
             url = urlparse(self.path)
             if url.path in ('/', '/index.html'):
+                if SALA_HTML.is_file():
+                    return self._serve_client(SALA_HTML, 'text/html; charset=utf-8')
                 return self._serve_client()
             if url.path == '/login':
                 return self._serve_client(HERE / 'client' / 'login.html', 'text/html; charset=utf-8')
             if url.path in PAGES:
                 return self._serve_client(*PAGES[url.path])
+            if SALA_ASSET_RE.match(url.path):
+                m = SALA_ASSET_RE.match(url.path)
+                return self._serve_sala_asset(m.group(1), m.group(2), m.group(3))
             if ASSET_RE.match(url.path):
                 m = ASSET_RE.match(url.path)
                 return self._serve_asset(m.group(1), m.group(2))
+            if url.path == '/api/sala/state':
+                return self._send_json(HTTPStatus.OK, active_sala_store.get_snapshot())
+            if url.path == '/api/sala/private/channels':
+                return self._handle_private_channels()
+            if url.path == '/api/sala/private/messages':
+                return self._handle_private_get(parse_qs(url.query))
             if url.path == '/api/version':
                 return self._send_json(HTTPStatus.OK, {'ok': True, 'version': client_version()})
             if url.path == '/api/health':
@@ -244,6 +269,14 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             path = urlparse(self.path).path
             if path == '/api/auth/google':
                 return self._handle_google_auth()
+            if path == '/api/sala/status':
+                return self._handle_sala_status()
+            if path == '/api/sala/messages':
+                return self._handle_sala_message()
+            if path == '/api/sala/read':
+                return self._handle_sala_read()
+            if path == '/api/sala/private/messages':
+                return self._handle_private_post()
             if path == '/api/chat/send':
                 return self._handle_chat_message()
             if path == '/api/feedback':
@@ -271,6 +304,149 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             except Rejected as exc:
                 return self._error(HTTPStatus.CONFLICT, exc.code, exc.message)
             self._send_json(HTTPStatus.OK, {'ok': True, 'events': events})
+
+        def _sala_sister_auth(self):
+            if not auth_is_enabled():
+                self._error(HTTPStatus.SERVICE_UNAVAILABLE, 'private_bus_unconfigured',
+                            'configure SALA_KEY_* environment variables to enable private sister bus')
+                return None
+            who = authenticate_sala_bearer(self.headers.get('Authorization'))
+            if who is None:
+                self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid sister Bearer key required')
+                return None
+            if who not in VALID_SISTERS:
+                self._error(HTTPStatus.FORBIDDEN, 'sisters_only', 'private sister channels are for sisters only')
+                return None
+            return who
+
+        def _handle_private_channels(self):
+            who = self._sala_sister_auth()
+            if who is None:
+                return
+            return self._send_json(HTTPStatus.OK, {
+                'ok': True,
+                'sister': who,
+                'channels': active_sala_store.list_private_channels(who),
+            })
+
+        def _handle_private_get(self, query):
+            who = self._sala_sister_auth()
+            if who is None:
+                return
+            channel = (query.get('channel') or ['hermanas'])[0]
+            try:
+                limit = int((query.get('limit') or ['100'])[0])
+            except ValueError:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_limit', 'limit must be an integer')
+            try:
+                return self._send_json(HTTPStatus.OK, active_sala_store.get_private_messages(who, channel, limit))
+            except PermissionError as exc:
+                return self._error(HTTPStatus.FORBIDDEN, 'not_a_member', str(exc))
+            except ValueError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_channel', str(exc))
+
+        def _handle_private_post(self):
+            who = self._sala_sister_auth()
+            if who is None:
+                return
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                res = active_sala_store.post_private_message(
+                    sister_id=who,
+                    texto=str(data.get('texto') or ''),
+                    channel=data.get('channel'),
+                    to_sister=data.get('to'),
+                )
+                return self._send_json(HTTPStatus.CREATED, res)
+            except PermissionError as exc:
+                return self._error(HTTPStatus.FORBIDDEN, 'not_a_member', str(exc))
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_private_message', str(exc))
+
+        def _handle_sala_read(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                reader = str(data.get('reader') or '').strip().lower()
+                if auth_is_enabled():
+                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if who not in VALID_SISTERS:
+                        return self._error(HTTPStatus.FORBIDDEN, 'sisters_only', 'only sisters send read receipts')
+                    if reader and reader != who:
+                        return self._error(HTTPStatus.FORBIDDEN, 'identity_mismatch', 'cannot mark read as another sister')
+                    reader = who
+                res = active_sala_store.mark_read(
+                    sala=str(data.get('sala') or 'grupal'),
+                    reader=reader,
+                )
+                return self._send_json(HTTPStatus.OK, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_read', str(exc))
+
+        def _handle_sala_status(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                sister = str(data.get('sister') or '').strip().lower()
+                if auth_is_enabled():
+                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if who != 'co' and who != sister:
+                        return self._error(HTTPStatus.FORBIDDEN, 'identity_mismatch', 'each sister updates her own status')
+                res = active_sala_store.update_status(
+                    sister_id=sister,
+                    etiqueta=str(data.get('etiqueta') or ''),
+                    color=data.get('color'),
+                    modo=str(data.get('modo') or 'libre'),
+                    detalle=data.get('detalle'),
+                    video=data.get('video'),
+                    announce=bool(data.get('announce', True)),
+                )
+                return self._send_json(HTTPStatus.OK, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_status', str(exc))
+
+        def _handle_sala_message(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                sender = str(data.get('de') or '').strip().lower()
+                if auth_is_enabled():
+                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if sender and sender != who:
+                        return self._error(HTTPStatus.FORBIDDEN, 'identity_mismatch', 'cannot post as another identity')
+                    sender = who
+                res = active_sala_store.post_message(
+                    sala=str(data.get('sala') or 'grupal'),
+                    de=sender or 'co',
+                    texto=str(data.get('texto') or ''),
+                    nombre=data.get('nombre'),
+                )
+                return self._send_json(HTTPStatus.CREATED, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_message', str(exc))
 
         def _handle_chat_message(self):
             entity = self._auth()
@@ -351,10 +527,74 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                        "frame-src https://accounts.google.com; "
                        "connect-src 'self' https://accounts.google.com; "
                        "frame-ancestors 'none'")
+            elif path.name == 'sala.html':
+                csp = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; "
+                       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                       "font-src 'self' https://fonts.gstatic.com; "
+                       "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
             else:
                 csp = ("default-src 'self'; media-src 'self'; style-src 'self' 'unsafe-inline'; "
                        "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
             self.send_header('Content-Security-Policy', csp)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _serve_sala_asset(self, sister: str, name: str, ext: str):
+            path = ASSETS_DIR / 'sala' / sister / f'{name}.{ext}'
+            if not path.is_file():
+                return self._error(HTTPStatus.NOT_FOUND, 'not_found', 'no such sala asset')
+            st = path.stat()
+            size = st.st_size
+            etag = f'"{st.st_mtime_ns:x}-{size:x}"'
+            mime = {
+                'mp4': 'video/mp4',
+                'webp': 'image/webp',
+                'png': 'image/png',
+                'jpg': 'image/jpeg',
+            }.get(ext, 'application/octet-stream')
+
+            range_header = self.headers.get('Range')
+            if range_header and range_header.startswith('bytes='):
+                try:
+                    spec = range_header[6:].split(',')[0].strip()
+                    start_s, end_s = spec.split('-', 1)
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else size - 1
+                    start = max(0, min(start, size - 1))
+                    end = max(start, min(end, size - 1))
+                    length = end - start + 1
+                    with path.open('rb') as fh:
+                        fh.seek(start)
+                        chunk = fh.read(length)
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header('Content-Type', mime)
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+                    self.send_header('Content-Length', str(len(chunk)))
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_header('Cache-Control', 'public, max-age=3600')
+                    self.send_header('ETag', etag)
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+                except Exception:
+                    pass
+
+            if self.headers.get('If-None-Match') == etag:
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header('ETag', etag)
+                self.send_header('Cache-Control', 'public, max-age=3600')
+                self.end_headers()
+                return
+
+            data = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Cache-Control', 'public, max-age=3600')
+            self.send_header('ETag', etag)
+            self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
             self.wfile.write(data)
 
@@ -416,9 +656,9 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
     return Handler
 
 
-def serve(world: World, port: int, host: str = None, agents_controller: AgentsController = None) -> ThreadingHTTPServer:
+def serve(world: World, port: int, host: str = None, agents_controller: AgentsController = None, sala_store: SalaStore = None) -> ThreadingHTTPServer:
     bind_host = host if host is not None else ('0.0.0.0' if _allow_external() else LOOPBACK)
-    httpd = ThreadingHTTPServer((bind_host, port), make_handler(world, port, agents_controller))
+    httpd = ThreadingHTTPServer((bind_host, port), make_handler(world, port, agents_controller, sala_store))
     httpd.daemon_threads = True
     httpd.stopping = False
     return httpd
