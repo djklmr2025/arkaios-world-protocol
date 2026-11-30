@@ -948,19 +948,43 @@
       return h;
     }
 
-    function pedirClave() {
+    let pendingSendAfterAuth = false;
+
+    function cargarClaveDesdeHash() {
+      try {
+        const hash = String(window.location.hash || "");
+        const match = hash.match(/(?:^|[#&])key=([^&]+)/i);
+        if (match && match[1]) {
+          const decoded = decodeURIComponent(match[1]).trim();
+          if (decoded) {
+            safeSet("sala_bearer_key", decoded);
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState(null, "", window.location.pathname + window.location.search);
+            }
+          }
+        }
+      } catch (e) {}
+    }
+    cargarClaveDesdeHash();
+
+    function pedirClave(motivo) {
       const bar = $("authBar");
       bar.hidden = false;
       bar.style.display = "flex";
+      const lbl = bar.querySelector("label");
+      if (lbl) {
+        lbl.textContent = motivo || "Falta tu llave (SALA_KEY_CO) en este navegador para enviar:";
+      }
       $("authInput").value = safeGet("sala_bearer_key") || "";
       $("authInput").focus();
     }
-    $("btnAuthKey").addEventListener("click", pedirClave);
+    $("btnAuthKey").addEventListener("click", () => pedirClave("Llave de acceso (SALA_KEY_CO):"));
     $("authCancel").addEventListener("click", () => {
+      pendingSendAfterAuth = false;
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
     });
-    $("authBar").addEventListener("submit", (ev) => {
+    $("authBar").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const clean = $("authInput").value.trim();
       if (clean) safeSet("sala_bearer_key", clean);
@@ -968,12 +992,28 @@
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
       actualizarBtnClave();
+      if (clean && pendingSendAfterAuth) {
+        pendingSendAfterAuth = false;
+        const texto = $("entrada").value.trim();
+        if (texto) {
+          const ok = await enviarMensaje(salaActual, $("senderSelect").value, texto);
+          if (ok) {
+            $("entrada").value = "";
+            $("entrada").style.height = "auto";
+          }
+        }
+      }
     });
 
     function actualizarBtnClave() {
       const has = Boolean((safeGet("sala_bearer_key") || "").trim());
-      $("btnAuthKey").textContent = has ? "🔑 Clave ✓" : "🔑 Clave";
+      $("btnAuthKey").textContent = has ? "🔑 Clave ✓" : "🔑 Falta clave";
       $("btnAuthKey").classList.toggle("active", has);
+      if ($("entrada")) {
+        $("entrada").placeholder = has
+          ? "Escribe un mensaje en la sala..."
+          : "Falta tu SALA_KEY_CO — haz clic en 🔑 Falta clave arriba para enviar...";
+      }
     }
     actualizarBtnClave();
 
@@ -983,7 +1023,7 @@
         headers: authHeaders(),
         body: JSON.stringify(payload)
       });
-      if (res.status === 401) { pedirClave(); return false; }
+      if (res.status === 401) { pedirClave("Falta tu llave (SALA_KEY_CO) o no es válida:"); return false; }
       if (res.ok) { await cargarEstado(false); return true; }
       return false;
     }
@@ -994,7 +1034,11 @@
         headers: authHeaders(),
         body: JSON.stringify({ sala, de, texto })
       });
-      if (res.status === 401) { pedirClave(); return false; }
+      if (res.status === 401) {
+        pendingSendAfterAuth = true;
+        pedirClave("Falta tu SALA_KEY_CO en este navegador (pégala y pulsa Guardar para enviar tu mensaje):");
+        return false;
+      }
       if (res.status === 403) {
         $("senderSelect").value = "co";
         const err = await res.json().catch(() => ({}));
