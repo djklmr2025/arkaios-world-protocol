@@ -18,15 +18,23 @@ Auth:
 
 from __future__ import annotations
 
+import asyncio
+import base64
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
 import uuid
+
+from sala_drive_ssass import DriveSSASSClient
+from sala_media_intel import detect_video_links, parse_video_url
 
 VALID_ROOMS = ('grupal', 'nina', 'elemia', 'chai', 'nora')
 VALID_SISTERS = ('nina', 'elemia', 'chai', 'nora')
@@ -42,6 +50,94 @@ PRIVATE_CHANNELS = {
 HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{3,8}$')
 CSS_VAR_RE = re.compile(r'^var\(--[a-z0-9-]+\)$')
 ARCHIVE_ID_RE = re.compile(r'^arch_[a-zA-Z0-9_-]{4,64}$')
+MEDIA_ID_RE = re.compile(r'^med_[a-f0-9]{12,32}$')
+ALLOWED_IMAGE_MIMES = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+}
+ALLOWED_AUDIO_MIMES = {
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/aac': 'aac',
+}
+ALLOWED_VIDEO_MIMES = {
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+    'video/x-matroska': 'mkv',
+    'video/ogg': 'ogv',
+    'video/3gpp': '3gp',
+}
+ALLOWED_FILE_MIMES = {
+    'application/pdf': 'pdf',
+    'text/plain': 'txt',
+    'text/markdown': 'md',
+    'text/csv': 'csv',
+    'text/tab-separated-values': 'tsv',
+    'text/html': 'html',
+    'text/css': 'css',
+    'text/javascript': 'js',
+    'application/javascript': 'js',
+    'application/json': 'json',
+    'application/xml': 'xml',
+    'text/xml': 'xml',
+    'application/yaml': 'yaml',
+    'application/x-yaml': 'yaml',
+    'text/yaml': 'yaml',
+    'text/x-python': 'py',
+    'application/sql': 'sql',
+    'application/zip': 'zip',
+    'application/x-zip-compressed': 'zip',
+    'application/x-tar': 'tar',
+    'application/gzip': 'gz',
+    'application/x-7z-compressed': '7z',
+    'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.ms-excel': 'xls',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.ms-powerpoint': 'ppt',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'application/rtf': 'rtf',
+    'application/vnd.oasis.opendocument.text': 'odt',
+    'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+    'application/vnd.oasis.opendocument.presentation': 'odp',
+    'image/svg+xml': 'svg',
+}
+ALLOWED_FILE_EXTS = frozenset({
+    '.pdf', '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl',
+    '.yaml', '.yml', '.xml', '.html', '.css', '.js', '.mjs', '.ts', '.tsx',
+    '.py', '.sql', '.log', '.zip', '.tar', '.gz', '.7z', '.doc', '.docx',
+    '.xls', '.xlsx', '.ppt', '.pptx', '.rtf', '.odt', '.ods', '.odp',
+    '.svg', '.srt', '.vtt',
+})
+TEXT_PREVIEW_EXTS = frozenset({
+    '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl',
+    '.yaml', '.yml', '.xml', '.html', '.css', '.js', '.mjs', '.ts', '.tsx',
+    '.py', '.sql', '.log', '.srt', '.vtt',
+})
+BLOCKED_FILE_EXTS = frozenset({
+    '.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.scr', '.pif',
+    '.hta', '.vbs', '.vbe', '.ps1', '.psm1', '.dll', '.sys', '.cpl',
+    '.reg', '.lnk',
+})
+MAX_MEDIA_BYTES = int(os.environ.get('SALA_MAX_MEDIA_BYTES', str(25 * 1024 * 1024)))
+MAX_MONGO_B64_BYTES = 10 * 1024 * 1024
+SISTER_TTS_VOICES = {
+    'nina': 'es-MX-DaliaNeural',
+    'elemia': 'es-ES-ElviraNeural',
+    'chai': 'es-CO-SalomeNeural',
+    'nora': 'es-AR-ElenaNeural',
+    'co': 'es-MX-JorgeNeural',
+}
 
 SISTER_CATALOG = {
     'nina': {
@@ -179,6 +275,45 @@ def auth_is_enabled() -> bool:
     return bool(load_sala_keys())
 
 
+def issue_sala_session_cookie(identity: str, ttl_seconds: int = 31536000) -> str:
+    """Sign an HMAC session cookie bound to the identity's active SALA_KEY_*."""
+    who = (identity or '').strip().lower()
+    keys = load_sala_keys()
+    secret = keys.get(who)
+    if not secret:
+        raise ValueError(f'no configured key for {who}')
+    exp = int(time.time()) + max(60, int(ttl_seconds))
+    msg = f'{who}.{exp}'
+    sig = hmac.new(secret.encode('utf-8'), msg.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
+    return f'{msg}.{sig}'
+
+
+def verify_sala_session_cookie(cookie_value: str | None) -> str | None:
+    """Verify an HMAC-signed sala_session cookie against current active SALA_KEY_*."""
+    if not cookie_value or not isinstance(cookie_value, str):
+        return None
+    parts = cookie_value.strip().strip('"').split('.')
+    if len(parts) != 3:
+        return None
+    who, exp_raw, sig = parts[0].strip().lower(), parts[1].strip(), parts[2].strip()
+    if who not in DEFAULT_AUTHORS:
+        return None
+    try:
+        exp = int(exp_raw)
+    except ValueError:
+        return None
+    if exp <= int(time.time()):
+        return None
+    secret = load_sala_keys().get(who)
+    if not secret:
+        return None
+    msg = f'{who}.{exp}'
+    expected = hmac.new(secret.encode('utf-8'), msg.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
+    if hmac.compare_digest(sig, expected):
+        return who
+    return None
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -208,6 +343,152 @@ def _safe_media_url(value: str | None, allow_data_image: bool = False) -> str | 
     if allow_data_image and v.startswith('data:image/') and len(v) <= 200_000:
         return v
     return None
+
+
+def _safe_attachment_url(value: str | None, kind: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v or len(v) > 2048:
+        return None
+    if kind == 'video_link':
+        parsed = parse_video_url(v)
+        return parsed['canonical_url'] if parsed else None
+    if v.startswith('/api/sala/media/'):
+        med_id = v[len('/api/sala/media/'):].strip()
+        return f'/api/sala/media/{med_id}' if MEDIA_ID_RE.match(med_id) else None
+    if v.startswith('/assets/sala/') and '..' not in v:
+        return v
+    if v.startswith('https://') and ' ' not in v:
+        return v
+    if kind == 'image' and v.startswith('data:image/') and len(v) <= 250_000:
+        return v
+    if kind == 'audio' and v.startswith('data:audio/') and len(v) <= 250_000:
+        return v
+    return None
+
+
+def normalize_attachments(
+    attachments: list | None = None,
+    image_url: str | None = None,
+    audio_url: str | None = None,
+    video_url: str | None = None,
+    file_url: str | None = None,
+) -> list[dict]:
+    """Validate and normalize up to 6 image/audio/video/file/video_link attachments for a Sala message."""
+    raw_items = list(attachments) if isinstance(attachments, list) else []
+    if image_url:
+        raw_items.append({'kind': 'image', 'url': image_url})
+    if audio_url:
+        raw_items.append({'kind': 'audio', 'url': audio_url})
+    if video_url:
+        raw_items.append({'kind': 'video', 'url': video_url})
+    if file_url:
+        raw_items.append({'kind': 'file', 'url': file_url})
+
+    normalized: list[dict] = []
+    for item in raw_items[:6]:
+        if not isinstance(item, dict):
+            continue
+        raw_kind = str(item.get('kind') or '').strip().lower()
+        mime_hint = str(item.get('mime') or '').split(';')[0].strip().lower()
+        if raw_kind not in ('image', 'audio', 'video', 'file', 'video_link'):
+            if mime_hint.startswith('audio/'):
+                raw_kind = 'audio'
+            elif mime_hint.startswith('video/'):
+                raw_kind = 'video'
+            elif mime_hint.startswith('image/'):
+                raw_kind = 'image'
+            elif mime_hint:
+                raw_kind = 'file'
+            else:
+                raise ValueError('attachment kind must be image, audio, video, file, or video_link')
+
+        safe_url = _safe_attachment_url(item.get('url'), raw_kind)
+        if not safe_url:
+            raise ValueError(f'invalid {raw_kind} attachment url')
+
+        clean_name = re.sub(r'[^\w.\- ]+', '_', str(item.get('name') or '')).strip()[:80]
+        clean_caption = str(item.get('caption') or '').strip()[:240]
+        dur = None
+        if raw_kind in ('audio', 'video', 'video_link') and item.get('duration_s') is not None:
+            try:
+                dur = round(max(0.0, min(7200.0, float(item.get('duration_s')))), 1)
+            except (TypeError, ValueError):
+                dur = None
+
+        default_mimes = {
+            'image': 'image/png',
+            'audio': 'audio/mpeg',
+            'video': 'video/mp4',
+            'file': 'application/octet-stream',
+            'video_link': 'text/html',
+        }
+        default_names = {
+            'image': 'imagen',
+            'audio': 'audio',
+            'video': 'video',
+            'file': 'archivo',
+            'video_link': 'video_link',
+        }
+        entry: dict = {
+            'kind': raw_kind,
+            'url': safe_url,
+            'mime': mime_hint or default_mimes[raw_kind],
+            'name': clean_name or default_names[raw_kind],
+        }
+        if dur is not None:
+            entry['duration_s'] = dur
+        if clean_caption:
+            entry['caption'] = clean_caption
+        if item.get('size') is not None:
+            try:
+                sz = int(item['size'])
+                if sz >= 0:
+                    entry['size'] = sz
+            except (TypeError, ValueError):
+                pass
+        if isinstance(item.get('storage'), str) and item['storage'].strip():
+            entry['storage'] = item['storage'].strip()[:32]
+        if isinstance(item.get('drive_url'), str) and item['drive_url'].strip().startswith('https://'):
+            entry['drive_url'] = item['drive_url'].strip()[:2048]
+        if isinstance(item.get('text_preview'), str) and item['text_preview'].strip():
+            entry['text_preview'] = item['text_preview'][:2000]
+
+        if raw_kind == 'video_link':
+            parsed_link = parse_video_url(safe_url)
+            if parsed_link:
+                entry['platform'] = parsed_link['platform']
+                entry['embed_url'] = parsed_link['embed_url']
+                if parsed_link.get('thumbnail_url'):
+                    entry['thumbnail_url'] = parsed_link['thumbnail_url']
+        if isinstance(item.get('platform'), str) and item['platform'].strip():
+            entry['platform'] = item['platform'].strip()[:24]
+        if isinstance(item.get('embed_url'), str) and item['embed_url'].strip().startswith('https://'):
+            entry['embed_url'] = item['embed_url'].strip()[:2048]
+        if isinstance(item.get('thumbnail_url'), str):
+            th = _safe_attachment_url(item['thumbnail_url'], 'image')
+            if th:
+                entry['thumbnail_url'] = th
+        if isinstance(item.get('title'), str) and item['title'].strip():
+            entry['title'] = item['title'].strip()[:240]
+        if isinstance(item.get('author'), str) and item['author'].strip():
+            entry['author'] = item['author'].strip()[:120]
+        if isinstance(item.get('audio_url'), str) and item['audio_url'].strip():
+            au = _safe_attachment_url(item['audio_url'], 'audio')
+            if au:
+                entry['audio_url'] = au
+        if isinstance(item.get('video_url'), str) and item['video_url'].strip():
+            vu = _safe_attachment_url(item['video_url'], 'video')
+            if vu:
+                entry['video_url'] = vu
+        if isinstance(item.get('transcript'), str) and item['transcript'].strip():
+            entry['transcript'] = item['transcript'].strip()[:6000]
+        if isinstance(item.get('agent_brief'), str) and item['agent_brief'].strip():
+            entry['agent_brief'] = item['agent_brief'].strip()[:3000]
+
+        normalized.append(entry)
+    return normalized
 
 
 def _safe_video(sister_id: str, video_hint: str | None, modo: str, custom_videos: dict | None = None) -> str:
@@ -338,6 +619,8 @@ class SalaStore:
         self.messages_file = self.state_dir / 'sala_messages.jsonl'
         self.private_file = self.state_dir / 'sala_private_messages.jsonl'
         self.archives_dir = self.state_dir / 'cache_archives'
+        self.media_dir = self.state_dir / 'sala_media'
+        self.drive_ssass = DriveSSASSClient()
         self._lock = threading.Lock()
         self._mongo_client = None
         self._mongo_db = None
@@ -484,6 +767,8 @@ class SalaStore:
             'ok': True,
             'backend': self.backend,
             'auth_enabled': auth_is_enabled(),
+            'media_storage': self.drive_ssass.status(),
+            'max_media_mb': max(1, MAX_MEDIA_BYTES // (1024 * 1024)),
             'sisters': sisters,
             'rooms': rooms,
             'ts': _now_iso(),
@@ -656,6 +941,13 @@ class SalaStore:
         de: str,
         texto: str,
         nombre: str | None = None,
+        attachments: list[dict] | None = None,
+        image_url: str | None = None,
+        audio_url: str | None = None,
+        video_url: str | None = None,
+        file_url: str | None = None,
+        generate_audio: bool = False,
+        auto_detect_links: bool = True,
     ) -> dict:
         room = (sala or 'grupal').strip().lower()
         if room not in VALID_ROOMS:
@@ -666,8 +958,34 @@ class SalaStore:
             sender = 'co'
 
         clean_text = (texto or '').strip()[:2000]
-        if not clean_text:
-            raise ValueError('texto is required')
+        norm_attachments = normalize_attachments(
+            attachments=attachments,
+            image_url=image_url,
+            audio_url=audio_url,
+            video_url=video_url,
+            file_url=file_url,
+        )
+
+        if auto_detect_links and clean_text and len(norm_attachments) < 6:
+            existing_urls = {a.get('url') for a in norm_attachments if a.get('kind') == 'video_link'}
+            for link_item in detect_video_links(clean_text, limit=2):
+                if link_item['url'] not in existing_urls and len(norm_attachments) < 6:
+                    norm_attachments.append(link_item)
+                    existing_urls.add(link_item['url'])
+
+        if generate_audio and clean_text and not any(a['kind'] == 'audio' for a in norm_attachments):
+            tts_media = self.synthesize_tts(clean_text, sender)
+            if tts_media and tts_media.get('url'):
+                norm_attachments.append({
+                    'kind': 'audio',
+                    'url': tts_media['url'],
+                    'mime': tts_media.get('mime', 'audio/mpeg'),
+                    'name': f'voz-{sender}.mp3',
+                    'tts': True,
+                })
+
+        if not clean_text and not norm_attachments:
+            raise ValueError('texto or attachments required')
 
         display_name = (nombre or '').strip()[:40] or DEFAULT_AUTHORS[sender]
 
@@ -682,6 +1000,8 @@ class SalaStore:
             'ts': _now_iso(),
             'visto': [],
         }
+        if norm_attachments:
+            msg['attachments'] = norm_attachments
 
         with self._lock:
             if self.backend == 'mongodb' and self._mongo_db is not None:
@@ -1006,6 +1326,262 @@ class SalaStore:
                 self._append_jsonl(self.private_file, msg)
 
         return {'ok': True, 'backend': self.backend, 'message': msg}
+
+    # ---------------- Multimedia & General Files (images / audio / video / files / Drive SSASS) ----------------
+
+    def _resolve_media_type(self, mime: str, filename: str | None, kind_hint: str | None) -> tuple[str, str, str]:
+        raw_fn = str(filename or '').strip()
+        ext_dot = Path(raw_fn).suffix.lower() if raw_fn else ''
+        if ext_dot in BLOCKED_FILE_EXTS:
+            raise ValueError(f'blocked executable file type: {ext_dot}')
+
+        clean_mime = (mime or '').split(';', 1)[0].strip().lower()
+        if clean_mime in ('', 'application/octet-stream') and raw_fn:
+            guessed = mimetypes.guess_type(raw_fn)[0]
+            if guessed:
+                clean_mime = guessed.lower()
+
+        if clean_mime in ALLOWED_IMAGE_MIMES and (not kind_hint or str(kind_hint).strip().lower() == 'image'):
+            return 'image', clean_mime, ALLOWED_IMAGE_MIMES[clean_mime]
+        if clean_mime in ALLOWED_AUDIO_MIMES and (not kind_hint or str(kind_hint).strip().lower() == 'audio'):
+            return 'audio', clean_mime, ALLOWED_AUDIO_MIMES[clean_mime]
+        if clean_mime in ALLOWED_VIDEO_MIMES and (not kind_hint or str(kind_hint).strip().lower() == 'video'):
+            return 'video', clean_mime, ALLOWED_VIDEO_MIMES[clean_mime]
+        if clean_mime in ALLOWED_FILE_MIMES:
+            return 'file', clean_mime, ALLOWED_FILE_MIMES[clean_mime]
+        if clean_mime.startswith('text/') and ext_dot not in BLOCKED_FILE_EXTS:
+            return 'file', clean_mime, (ext_dot.lstrip('.') or 'txt')
+        if ext_dot in ALLOWED_FILE_EXTS:
+            resolved_mime = clean_mime or (mimetypes.guess_type(raw_fn)[0] or 'application/octet-stream')
+            return 'file', resolved_mime.lower(), ext_dot.lstrip('.')
+
+        raise ValueError(f'unsupported media or file type: {clean_mime or ext_dot or "unknown"}')
+
+    def save_media(
+        self,
+        data_base64: str = '',
+        mime: str = '',
+        uploaded_by: str = 'co',
+        filename: str | None = None,
+        kind: str | None = None,
+        duration_s: float | None = None,
+        raw_bytes: bytes | None = None,
+    ) -> dict:
+        detected_mime = ''
+        if raw_bytes is None:
+            raw_str = str(data_base64 or '').strip()
+            if not raw_str:
+                raise ValueError('data_base64 or binary payload is required')
+            if raw_str.startswith('data:') and ';base64,' in raw_str[:128]:
+                header_part, raw_str = raw_str.split(';base64,', 1)
+                detected_mime = header_part[5:].split(';', 1)[0].strip().lower()
+            try:
+                raw_bytes = base64.b64decode(raw_str, validate=False)
+            except Exception as exc:
+                raise ValueError(f'invalid base64 payload: {exc}') from exc
+
+        if not raw_bytes:
+            raise ValueError('empty media payload')
+        if len(raw_bytes) > MAX_MEDIA_BYTES:
+            raise ValueError(f'file exceeds {MAX_MEDIA_BYTES // (1024 * 1024)}MB limit')
+
+        resolved_kind, clean_mime, ext = self._resolve_media_type(mime or detected_mime, filename, kind)
+        if kind and str(kind).strip().lower() not in ('', resolved_kind):
+            raise ValueError('media kind does not match file/mime type')
+
+        media_id = f'med_{uuid.uuid4().hex[:16]}'
+        clean_name = re.sub(r'[^\w.\- ]+', '_', str(filename or '')).strip()[:80]
+        if not clean_name:
+            clean_name = f'{media_id}.{ext}'
+
+        dur = None
+        if resolved_kind in ('audio', 'video') and duration_s is not None:
+            try:
+                dur = round(max(0.0, min(7200.0, float(duration_s))), 1)
+            except (TypeError, ValueError):
+                dur = None
+
+        text_preview = None
+        ext_dot = f'.{ext.lower()}'
+        if resolved_kind == 'file' and (ext_dot in TEXT_PREVIEW_EXTS or clean_mime.startswith('text/')):
+            try:
+                snippet = raw_bytes[:8192].decode('utf-8', errors='replace').strip()
+                if snippet:
+                    text_preview = snippet[:2000]
+            except Exception:
+                text_preview = None
+
+        storage = 'local'
+        drive_file_id = None
+        drive_url = None
+        if self.drive_ssass.is_configured():
+            try:
+                up = self.drive_ssass.upload_bytes(raw_bytes, clean_name, clean_mime)
+                storage = 'gdrive_ssass'
+                drive_file_id = up.get('file_id')
+                drive_url = up.get('web_view_link')
+            except Exception as exc:
+                sys.stderr.write(f'[SALA] Drive SSASS upload failed ({type(exc).__name__}); falling back to local/MongoDB\n')
+
+        meta_doc: dict = {
+            'id': media_id,
+            'kind': resolved_kind,
+            'mime': clean_mime,
+            'filename': clean_name,
+            'size': len(raw_bytes),
+            'duration_s': dur,
+            'storage': storage,
+            'uploaded_by': (uploaded_by or 'co').strip().lower(),
+            'ts': _now_iso(),
+        }
+        if drive_file_id:
+            meta_doc['drive_file_id'] = drive_file_id
+        if drive_url:
+            meta_doc['drive_url'] = drive_url
+        if text_preview:
+            meta_doc['text_preview'] = text_preview
+
+        with self._lock:
+            # Always keep fast local cache for Range streaming and offline access
+            self.media_dir.mkdir(parents=True, exist_ok=True)
+            bin_tmp = self.media_dir / f'{media_id}.bin.tmp'
+            bin_tmp.write_bytes(raw_bytes)
+            bin_tmp.replace(self.media_dir / f'{media_id}.bin')
+            meta_tmp = self.media_dir / f'{media_id}.json.tmp'
+            meta_tmp.write_text(json.dumps(meta_doc, ensure_ascii=False), encoding='utf-8')
+            meta_tmp.replace(self.media_dir / f'{media_id}.json')
+
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                mongo_doc = {'_id': media_id, **meta_doc}
+                if not drive_file_id and len(raw_bytes) <= MAX_MONGO_B64_BYTES:
+                    mongo_doc['storage'] = 'mongodb'
+                    meta_doc['storage'] = 'mongodb'
+                    mongo_doc['data_b64'] = base64.b64encode(raw_bytes).decode('ascii')
+                self._mongo_db['sala_media'].insert_one(mongo_doc)
+
+        return {
+            'ok': True,
+            'backend': self.backend,
+            **meta_doc,
+            'url': f'/api/sala/media/{media_id}',
+        }
+
+    def get_media_meta(self, media_id: str) -> dict | None:
+        mid = str(media_id or '').strip()
+        if not MEDIA_ID_RE.match(mid):
+            return None
+        with self._lock:
+            meta_path = self.media_dir / f'{mid}.json'
+            if meta_path.is_file():
+                try:
+                    return json.loads(meta_path.read_text(encoding='utf-8'))
+                except Exception:
+                    pass
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                doc = self._mongo_db['sala_media'].find_one({'_id': mid}, {'_id': 0, 'data_b64': 0})
+                if doc:
+                    return doc
+        return None
+
+    def get_media(self, media_id: str) -> tuple[bytes, str, str] | None:
+        mid = str(media_id or '').strip()
+        if not MEDIA_ID_RE.match(mid):
+            return None
+
+        meta = None
+        drive_file_id = None
+        with self._lock:
+            bin_path = self.media_dir / f'{mid}.bin'
+            meta_path = self.media_dir / f'{mid}.json'
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                except Exception:
+                    meta = None
+            if bin_path.is_file() and meta:
+                try:
+                    return bin_path.read_bytes(), str(meta.get('mime') or 'application/octet-stream'), str(meta.get('filename') or mid)
+                except Exception:
+                    pass
+
+            if self.backend == 'mongodb' and self._mongo_db is not None:
+                doc = self._mongo_db['sala_media'].find_one({'_id': mid})
+                if doc:
+                    meta = {k: v for k, v in doc.items() if k not in ('_id', 'data_b64')}
+                    if doc.get('data_b64'):
+                        try:
+                            raw = base64.b64decode(doc.get('data_b64') or '')
+                            return raw, str(doc.get('mime') or 'application/octet-stream'), str(doc.get('filename') or mid)
+                        except Exception:
+                            return None
+                    drive_file_id = doc.get('drive_file_id')
+
+            if not drive_file_id and meta:
+                drive_file_id = meta.get('drive_file_id')
+
+        if drive_file_id and self.drive_ssass.is_configured():
+            try:
+                raw = self.drive_ssass.download_bytes(str(drive_file_id))
+                if raw:
+                    with self._lock:
+                        self.media_dir.mkdir(parents=True, exist_ok=True)
+                        bin_tmp = self.media_dir / f'{mid}.bin.tmp'
+                        bin_tmp.write_bytes(raw)
+                        bin_tmp.replace(self.media_dir / f'{mid}.bin')
+                        if meta:
+                            meta_tmp = self.media_dir / f'{mid}.json.tmp'
+                            meta_tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+                            meta_tmp.replace(self.media_dir / f'{mid}.json')
+                    return (
+                        raw,
+                        str((meta or {}).get('mime') or 'application/octet-stream'),
+                        str((meta or {}).get('filename') or mid),
+                    )
+            except Exception as exc:
+                sys.stderr.write(f'[SALA] Drive SSASS download failed ({type(exc).__name__})\n')
+
+        return None
+
+    def synthesize_tts(self, text: str, identity: str) -> dict | None:
+        """Best-effort neural TTS via edge_tts if available; returns None silently on failure."""
+        clean = re.sub(r'\s+', ' ', str(text or '')).strip()[:800]
+        if not clean:
+            return None
+        try:
+            import edge_tts  # type: ignore
+        except ImportError:
+            return None
+
+        who = (identity or 'nina').strip().lower()
+        voice = SISTER_TTS_VOICES.get(who, SISTER_TTS_VOICES['nina'])
+
+        async def _render() -> bytes:
+            comm = edge_tts.Communicate(clean, voice)
+            chunks = bytearray()
+            async for part in comm.stream():
+                if part.get('type') == 'audio' and part.get('data'):
+                    chunks.extend(part['data'])
+            return bytes(chunks)
+
+        try:
+            audio_bytes = asyncio.run(_render())
+        except Exception:
+            return None
+
+        if not audio_bytes:
+            return None
+
+        try:
+            b64 = base64.b64encode(audio_bytes).decode('ascii')
+            return self.save_media(
+                data_base64=b64,
+                mime='audio/mpeg',
+                uploaded_by=who,
+                filename=f'voz-{who}.mp3',
+                kind='audio',
+            )
+        except Exception:
+            return None
 
     def close(self) -> None:
         if self._mongo_client is not None:

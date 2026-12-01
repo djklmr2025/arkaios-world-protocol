@@ -7,6 +7,7 @@ Enables permanent, zero-extra-server integration for:
 
 from __future__ import annotations
 
+from sala_media_intel import analyze_video_for_agents, post_intel_to_sala
 from sala_store import SalaStore, VALID_SISTERS, auth_is_enabled, authenticate_sala_bearer
 
 
@@ -44,24 +45,116 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
             '/api/sala/messages': {
                 'post': {
                     'operationId': 'postSalaMessage',
-                    'summary': 'Enviar un mensaje a la sala grupal o a un chat individual en espejo',
+                    'summary': 'Enviar un mensaje (con texto, imágenes/capturas y/o audios/voz) a la sala grupal o chat en espejo',
                     'requestBody': {
                         'required': True,
                         'content': {
                             'application/json': {
                                 'schema': {
                                     'type': 'object',
-                                    'required': ['sala', 'texto'],
+                                    'required': ['sala'],
                                     'properties': {
                                         'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
                                         'de': {'type': 'string', 'enum': ['co', 'nina', 'elemia', 'chai', 'nora']},
                                         'texto': {'type': 'string'},
+                                        'image_url': {'type': 'string'},
+                                        'audio_url': {'type': 'string'},
+                                        'video_url': {'type': 'string'},
+                                        'file_url': {'type': 'string'},
+                                        'generate_audio': {'type': 'boolean'},
+                                        'attachments': {
+                                            'type': 'array',
+                                            'items': {
+                                                'type': 'object',
+                                                'properties': {
+                                                    'kind': {'type': 'string', 'enum': ['image', 'audio', 'video', 'file', 'video_link']},
+                                                    'url': {'type': 'string'},
+                                                    'mime': {'type': 'string'},
+                                                    'name': {'type': 'string'},
+                                                    'duration_s': {'type': 'number'},
+                                                    'caption': {'type': 'string'},
+                                                },
+                                            },
+                                        },
                                     },
                                 }
                             }
                         },
                     },
                     'responses': {'201': {'description': 'Mensaje guardado'}},
+                }
+            },
+            '/api/sala/media': {
+                'post': {
+                    'operationId': 'uploadSalaMedia',
+                    'summary': 'Subir imagen, audio, video o archivo general (hasta 25 MB; respaldado en Drive SSASS si está configurado)',
+                    'requestBody': {
+                        'required': True,
+                        'content': {
+                            'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'required': ['data_base64', 'mime'],
+                                    'properties': {
+                                        'data_base64': {'type': 'string'},
+                                        'mime': {'type': 'string'},
+                                        'filename': {'type': 'string'},
+                                        'kind': {'type': 'string', 'enum': ['image', 'audio', 'video', 'file']},
+                                        'duration_s': {'type': 'number'},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    'responses': {'201': {'description': 'Archivo/media guardada con URL pública en sala'}},
+                }
+            },
+            '/api/sala/video-intel': {
+                'post': {
+                    'operationId': 'analyzeSalaVideo',
+                    'summary': 'Leer enlace YouTube/Facebook o video subido, separar audio y generar resumen/transcripción para agentes',
+                    'requestBody': {
+                        'required': True,
+                        'content': {
+                            'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'properties': {
+                                        'url': {'type': 'string'},
+                                        'media_id': {'type': 'string'},
+                                        'extract_audio': {'type': 'boolean', 'default': True},
+                                        'keep_video': {'type': 'boolean', 'default': False},
+                                        'transcribe': {'type': 'boolean', 'default': True},
+                                        'post_to_sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
+                                        'texto': {'type': 'string'},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    'responses': {'200': {'description': 'Análisis, audio separado y resumen para agentes'}},
+                }
+            },
+            '/api/sala/tts': {
+                'post': {
+                    'operationId': 'synthesizeSalaTts',
+                    'summary': 'Generar clip de voz MP3 para una hermana (si edge-tts está disponible)',
+                    'requestBody': {
+                        'required': True,
+                        'content': {
+                            'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'required': ['texto'],
+                                    'properties': {
+                                        'texto': {'type': 'string'},
+                                        'voice_for': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora', 'co']},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    'responses': {'201': {'description': 'Audio generado'}, '200': {'description': 'Fallback TTS de navegador'}},
                 }
             },
             '/api/sala/status': {
@@ -223,12 +316,49 @@ MCP_TOOLS = [
     },
     {
         'name': 'sala_send_message',
-        'description': 'Enviar un mensaje como la identidad autenticada a grupal, nina, elemia o chai.',
+        'description': 'Enviar un mensaje (texto, imágenes/capturas, audios, videos, archivos generales o enlaces YT/FB) como la identidad autenticada.',
         'inputSchema': {
             'type': 'object',
-            'required': ['sala', 'texto'],
+            'required': ['sala'],
             'properties': {
                 'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
+                'texto': {'type': 'string'},
+                'image_url': {'type': 'string'},
+                'audio_url': {'type': 'string'},
+                'video_url': {'type': 'string'},
+                'file_url': {'type': 'string'},
+                'generate_audio': {'type': 'boolean', 'description': 'Si true, intenta adjuntar clip de voz MP3 de tu hermana.'},
+                'attachments': {'type': 'array', 'items': {'type': 'object'}},
+            },
+        },
+    },
+    {
+        'name': 'sala_upload_media',
+        'description': 'Subir una imagen, audio, video o archivo general en base64 a la Sala (y Google Drive SSASS si está configurado) y recibir su URL /api/sala/media/med_*.',
+        'inputSchema': {
+            'type': 'object',
+            'required': ['data_base64', 'mime'],
+            'properties': {
+                'data_base64': {'type': 'string'},
+                'mime': {'type': 'string', 'description': 'Ej: image/png, audio/mpeg, video/mp4, application/pdf, text/markdown'},
+                'filename': {'type': 'string'},
+                'kind': {'type': 'string', 'enum': ['image', 'audio', 'video', 'file']},
+                'duration_s': {'type': 'number'},
+            },
+        },
+    },
+    {
+        'name': 'sala_analyze_video',
+        'description': 'Traductor de video para agentes: analiza un enlace de YouTube/Facebook o media_id subido, separa el audio MP3 si hay ffmpeg/yt-dlp, extrae transcripción y genera un resumen estructurado (opcionalmente publicándolo en una sala).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'url': {'type': 'string', 'description': 'Enlace HTTPS de YouTube o Facebook'},
+                'media_id': {'type': 'string', 'description': 'ID med_* de un video ya subido a la Sala'},
+                'extract_audio': {'type': 'boolean', 'default': True},
+                'keep_video': {'type': 'boolean', 'default': False},
+                'transcribe': {'type': 'boolean', 'default': True},
+                'post_to_sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora']},
                 'texto': {'type': 'string'},
             },
         },
@@ -367,7 +497,43 @@ def handle_mcp_jsonrpc(payload: dict, auth_header: str | None, store: SalaStore)
                     sala=str(args.get('sala') or 'grupal'),
                     de=who or 'co',
                     texto=str(args.get('texto') or ''),
+                    attachments=args.get('attachments'),
+                    image_url=args.get('image_url'),
+                    audio_url=args.get('audio_url'),
+                    video_url=args.get('video_url'),
+                    file_url=args.get('file_url'),
+                    generate_audio=bool(args.get('generate_audio', False)),
                 )
+            elif name == 'sala_upload_media':
+                result_obj = store.save_media(
+                    data_base64=str(args.get('data_base64') or ''),
+                    mime=str(args.get('mime') or ''),
+                    uploaded_by=who or 'co',
+                    filename=args.get('filename'),
+                    kind=args.get('kind'),
+                    duration_s=args.get('duration_s'),
+                )
+            elif name == 'sala_analyze_video':
+                intel = analyze_video_for_agents(
+                    store,
+                    actor=who or 'co',
+                    url=args.get('url'),
+                    media_id=args.get('media_id'),
+                    extract_audio=bool(args.get('extract_audio', True)),
+                    keep_video=bool(args.get('keep_video', False)),
+                    transcribe=bool(args.get('transcribe', True)),
+                )
+                post_sala = str(args.get('post_to_sala') or '').strip().lower()
+                if post_sala:
+                    msg_res = post_intel_to_sala(
+                        store,
+                        intel,
+                        sala=post_sala,
+                        actor=who or 'co',
+                        texto=str(args.get('texto') or ''),
+                    )
+                    intel['posted_message'] = msg_res.get('message')
+                result_obj = intel
             elif name == 'sala_update_status':
                 target = str(args.get('sister') or who or '')
                 if who != 'co' and target != who:

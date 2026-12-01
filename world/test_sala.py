@@ -1,11 +1,14 @@
 """Tests for Sala de las Hermanas endpoints, dual-store fallback, and video Range serving."""
+import base64
 import http.client
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -17,6 +20,8 @@ DEFINITION = Path(__file__).resolve().parent / 'world.json'
 
 class SalaHTTPTests(unittest.TestCase):
     def setUp(self):
+        self._prev_drive_enabled = os.environ.get('SALA_DRIVE_ENABLED')
+        os.environ['SALA_DRIVE_ENABLED'] = '0'
         self.tmp = tempfile.TemporaryDirectory()
         self.world = World(Path(self.tmp.name), DEFINITION)
         self.httpd = server.serve(self.world, 0)
@@ -28,6 +33,22 @@ class SalaHTTPTests(unittest.TestCase):
         server.stop(self.httpd, self.world)
         self.world.close()
         self.tmp.cleanup()
+        if self._prev_drive_enabled is None:
+            os.environ.pop('SALA_DRIVE_ENABLED', None)
+        else:
+            os.environ['SALA_DRIVE_ENABLED'] = self._prev_drive_enabled
+
+    def req_raw(self, method, path, raw_bytes=b'', headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        hdrs = {'Host': f'127.0.0.1:{self.port}'}
+        if headers:
+            hdrs.update(headers)
+        conn.request(method, path, body=raw_bytes, headers=hdrs)
+        resp = conn.getresponse()
+        payload = resp.read()
+        resp_headers = dict(resp.getheaders())
+        conn.close()
+        return resp.status, payload, resp_headers
 
     def req(self, method, path, body=None, extra_headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
@@ -54,6 +75,17 @@ class SalaHTTPTests(unittest.TestCase):
             csp = headers.get('Content-Security-Policy', '')
             self.assertNotIn("frame-ancestors 'none'", csp)
             self.assertIn('frame-ancestors', csp)
+
+    def test_sala_html_works_in_sandboxed_iframe(self):
+        status, body, _ = self.req('GET', '/sala')
+        self.assertEqual(status, 200)
+        html = body.decode('utf-8')
+        self.assertIn('id="btnEnviar"', html)
+        self.assertIn('id="btnAuthSave"', html)
+        self.assertIn('id="composerNotice"', html)
+        self.assertIn('sanitizeKey', html)
+        self.assertNotIn('requestSubmit(', html)
+        self.assertNotIn('alert(', html)
 
     def test_state_status_and_messages_persist_locally(self):
         status, body, _ = self.req('GET', '/api/sala/state')
@@ -378,6 +410,270 @@ class SalaHTTPTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = old
+
+    def test_sala_multimedia_and_persistent_session(self):
+        env_keys = ('SALA_KEY_CO', 'SALA_KEY_ELEMIA', 'SALA_KEY_NINA', 'SALA_KEY_CHAI', 'SALA_LOCAL_CO_AUTOAUTH')
+        prev = {k: os.environ.get(k) for k in env_keys}
+        try:
+            os.environ['SALA_KEY_CO'] = 'co-secret-test-99'
+            os.environ['SALA_KEY_ELEMIA'] = 'el-secret-test-99'
+            os.environ['SALA_KEY_NINA'] = 'ni-secret-test-99'
+            os.environ['SALA_KEY_CHAI'] = 'ch-secret-test-99'
+            os.environ['SALA_LOCAL_CO_AUTOAUTH'] = '0'
+
+            # 1. Cookie session flow via POST /api/sala/session
+            status, body, resp_h = self.req('POST', '/api/sala/session', {'key': 'co-secret-test-99'})
+            self.assertEqual(status, 200, body)
+            low_h = {k.lower(): v for k, v in resp_h.items()}
+            set_cookie = low_h.get('set-cookie', '')
+            self.assertIn('sala_session=', set_cookie)
+            cookie_pair = set_cookie.split(';', 1)[0]
+
+            # Cookie authenticates whoami & messages without Bearer header
+            status, body, _ = self.req('GET', '/api/sala/whoami', extra_headers={'Cookie': cookie_pair})
+            self.assertEqual(status, 200)
+            info = json.loads(body)
+            self.assertTrue(info['is_co'])
+            self.assertEqual(info['auth_mode'], 'cookie')
+
+            # 2. Upload image & audio via POST /api/sala/media
+            tiny_png = base64.b64encode(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR').decode('ascii')
+            status, body, _ = self.req(
+                'POST',
+                '/api/sala/media',
+                {'mime': 'image/png', 'filename': 'captura.png', 'data_base64': tiny_png},
+                {'Cookie': cookie_pair},
+            )
+            self.assertEqual(status, 201, body)
+            img_res = json.loads(body)
+            self.assertTrue(img_res['url'].startswith('/api/sala/media/med_'))
+
+            fake_mp3 = base64.b64encode(b'ID3\x03\x00\x00\x00\x00\x00\x10' + b'\xff\xfb\x90' * 16).decode('ascii')
+            status, body, _ = self.req(
+                'POST',
+                '/api/sala/media',
+                {'mime': 'audio/mpeg', 'filename': 'saludo.mp3', 'data_base64': fake_mp3, 'duration_s': 2.5},
+                {'Authorization': 'Bearer ni-secret-test-99'},
+            )
+            self.assertEqual(status, 201, body)
+            aud_res = json.loads(body)
+            self.assertEqual(aud_res['kind'], 'audio')
+
+            # 3. GET /api/sala/media/<id> supports 200 and Range 206
+            status, raw_img, _ = self.req('GET', img_res['url'])
+            self.assertEqual(status, 200)
+            self.assertTrue(raw_img.startswith(b'\x89PNG'))
+
+            status, part_aud, _ = self.req('GET', aud_res['url'], extra_headers={'Range': 'bytes=0-9'})
+            self.assertEqual(status, 206)
+            self.assertEqual(len(part_aud), 10)
+
+            # 4. Attachment-only message + MCP media tools
+            status, body, _ = self.req(
+                'POST',
+                '/api/sala/messages',
+                {'sala': 'grupal', 'attachments': [{'kind': 'image', 'url': img_res['url'], 'mime': 'image/png'}]},
+                {'Cookie': cookie_pair},
+            )
+            self.assertEqual(status, 201, body)
+            msg_doc = json.loads(body)['message']
+            self.assertEqual(msg_doc['attachments'][0]['url'], img_res['url'])
+
+            status, body, _ = self.req(
+                'POST',
+                '/mcp',
+                {
+                    'jsonrpc': '2.0',
+                    'id': 20,
+                    'method': 'tools/call',
+                    'params': {
+                        'name': 'sala_upload_media',
+                        'arguments': {'mime': 'audio/mpeg', 'data_base64': fake_mp3, 'filename': 'mcp.mp3'},
+                    },
+                },
+                {'Authorization': 'Bearer ni-secret-test-99'},
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['result']['isError'])
+
+            # 5. Rotating SALA_KEY_CO invalidates old cookie
+            os.environ['SALA_KEY_CO'] = 'co-rotated-key-100'
+            status, body, _ = self.req('GET', '/api/sala/whoami', extra_headers={'Cookie': cookie_pair})
+            self.assertIsNone(json.loads(body)['identity'])
+
+            # 6. Local C.O. auto-auth on loopback works while private sister bus stays 401
+            os.environ['SALA_LOCAL_CO_AUTOAUTH'] = '1'
+            status, body, _ = self.req('GET', '/api/sala/whoami')
+            self.assertEqual(json.loads(body)['identity'], 'co')
+            self.assertEqual(json.loads(body)['auth_mode'], 'local_auto')
+
+            status, _, _ = self.req('GET', '/api/sala/private/channels')
+            self.assertEqual(status, 401)
+
+            # 7. UI checks for multimedia & persistent session
+            status, html_bytes, resp_h = self.req('GET', '/sala')
+            html = html_bytes.decode('utf-8')
+            for marker in ('MediaRecorder', 'speechSynthesis', 'mediaLightbox', 'pendingMediaBar', 'credentials: "same-origin"', '/api/sala/media', '/api/sala/session'):
+                self.assertIn(marker, html)
+            csp = {k.lower(): v for k, v in resp_h.items()}.get('content-security-policy', '')
+            self.assertIn('https://www.youtube-nocookie.com', csp)
+            self.assertIn('https://www.facebook.com', csp)
+        finally:
+            for k, old in prev.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
+    def test_general_files_videos_drive_ssass_and_video_intel(self):
+        from sala_store import SalaStore
+        import sala_media_intel
+
+        # 1. Raw binary upload of video/mp4 + Range 206 streaming
+        fake_mp4 = b'\x00\x00\x00\x18ftypmp42' + b'\x01\x02\x03\x04' * 16
+        status, body, _ = self.req_raw(
+            'POST',
+            '/api/sala/media',
+            fake_mp4,
+            {'Content-Type': 'video/mp4', 'X-Filename': 'demo%20video.mp4', 'X-Kind': 'video'},
+        )
+        self.assertEqual(status, 201, body)
+        vid_res = json.loads(body)
+        self.assertEqual(vid_res['kind'], 'video')
+
+        status, vid_chunk, _ = self.req('GET', vid_res['url'], extra_headers={'Range': 'bytes=0-15'})
+        self.assertEqual(status, 206)
+        self.assertEqual(len(vid_chunk), 16)
+
+        # 2. General files (.md with text_preview, .pdf with Content-Disposition attachment), block .exe/.ps1
+        md_bytes = b'# Bitacora ARKAIOS\nContenido legible para agentes.\n'
+        status, body, _ = self.req_raw(
+            'POST',
+            '/api/sala/media',
+            md_bytes,
+            {'Content-Type': 'application/octet-stream', 'X-Filename': 'guia.md'},
+        )
+        self.assertEqual(status, 201, body)
+        md_res = json.loads(body)
+        self.assertEqual(md_res['kind'], 'file')
+        self.assertIn('Contenido legible para agentes', md_res.get('text_preview', ''))
+
+        status, dl_bytes, dl_h = self.req('GET', md_res['url'])
+        self.assertEqual(status, 200)
+        self.assertEqual(dl_bytes, md_bytes)
+        cd = {k.lower(): v for k, v in dl_h.items()}.get('content-disposition', '')
+        self.assertIn('attachment; filename="guia.md"', cd)
+
+        status, body, _ = self.req_raw(
+            'POST',
+            '/api/sala/media',
+            b'%PDF-1.4\n%fake\n',
+            {'Content-Type': 'application/pdf', 'X-Filename': 'spec.pdf'},
+        )
+        self.assertEqual(status, 201, body)
+        self.assertEqual(json.loads(body)['kind'], 'file')
+
+        for bad_name in ('virus.exe', 'script.ps1'):
+            status, _, _ = self.req_raw(
+                'POST',
+                '/api/sala/media',
+                b'MZtest',
+                {'Content-Type': 'application/octet-stream', 'X-Filename': bad_name},
+            )
+            self.assertEqual(status, 400, bad_name)
+
+        # 3. Mocked Google Drive SSASS upload + on-demand download fallback when local cache is purged
+        store = SalaStore(Path(self.tmp.name) / 'drive_test')
+        try:
+            drive_blob = b'Archivo respaldado en Google Drive SSASS'
+            os.environ['SALA_DRIVE_ENABLED'] = '1'
+            with mock.patch.object(store.drive_ssass, 'is_configured', return_value=True), \
+                 mock.patch.object(
+                     store.drive_ssass,
+                     'upload_bytes',
+                     return_value={
+                         'file_id': 'drive_ssass_123456',
+                         'name': 'plan.txt',
+                         'web_view_link': 'https://drive.google.com/file/d/drive_ssass_123456/view',
+                         'size': len(drive_blob),
+                     },
+                 ), \
+                 mock.patch.object(store.drive_ssass, 'download_bytes', return_value=drive_blob):
+                saved = store.save_media(raw_bytes=drive_blob, mime='text/plain', uploaded_by='co', filename='plan.txt')
+                self.assertEqual(saved['storage'], 'gdrive_ssass')
+                self.assertEqual(saved['drive_url'], 'https://drive.google.com/file/d/drive_ssass_123456/view')
+                # Delete local .bin cache and verify transparent re-download from Drive SSASS
+                (store.media_dir / f"{saved['id']}.bin").unlink()
+                got = store.get_media(saved['id'])
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], drive_blob)
+        finally:
+            os.environ['SALA_DRIVE_ENABLED'] = '0'
+            store.close()
+
+        # 4. Auto-detection of YouTube & Facebook links in chat messages + SSRF rejection on video-intel
+        status, body, _ = self.req('POST', '/api/sala/messages', {
+            'sala': 'grupal',
+            'de': 'co',
+            'texto': 'Revisen https://youtu.be/dQw4w9WgXcQ y https://www.facebook.com/reel/123456789/',
+        })
+        self.assertEqual(status, 201, body)
+        atts = json.loads(body)['message']['attachments']
+        self.assertEqual(len(atts), 2)
+        self.assertEqual(atts[0]['platform'], 'youtube')
+        self.assertTrue(atts[0]['embed_url'].startswith('https://www.youtube-nocookie.com/embed/'))
+        self.assertEqual(atts[1]['platform'], 'facebook')
+        self.assertTrue(atts[1]['embed_url'].startswith('https://www.facebook.com/plugins/video.php'))
+
+        for bad_url in ('http://127.0.0.1:8790/secret', 'https://evil.example/video.mp4'):
+            status, _, _ = self.req('POST', '/api/sala/video-intel', {'url': bad_url})
+            self.assertEqual(status, 400, bad_url)
+
+        # 5. Mocked video-intel & MCP sala_analyze_video
+        with mock.patch.object(
+            sala_media_intel,
+            'fetch_link_metadata',
+            return_value={'title': 'Video Demo ARKAIOS', 'author': 'Canal ARKAIOS', 'description': 'Guía rápida', 'thumbnail_url': 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', 'duration_s': 42.0},
+        ), mock.patch.object(
+            sala_media_intel,
+            '_run_ytdlp_json_and_subs',
+            return_value={'transcript': 'Hola hermanas, esta es la transcripción del video.', 'transcript_source': 'subtitles (test.es.vtt)'},
+        ), mock.patch.object(
+            sala_media_intel,
+            'extract_media_from_url',
+            return_value={'audio_media': {'id': 'med_0123456789abcdef', 'url': '/api/sala/media/med_0123456789abcdef'}, 'video_media': None},
+        ):
+            status, body, _ = self.req('POST', '/api/sala/video-intel', {
+                'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                'extract_audio': True,
+                'transcribe': True,
+                'post_to_sala': 'grupal',
+            })
+            self.assertEqual(status, 200, body)
+            intel = json.loads(body)
+            self.assertEqual(intel['title'], 'Video Demo ARKAIOS')
+            self.assertIn('transcripción del video', intel['agent_brief'])
+            self.assertEqual(intel['posted_message']['attachments'][0]['kind'], 'video_link')
+
+            status, body, _ = self.req('POST', '/mcp', {
+                'jsonrpc': '2.0',
+                'id': 30,
+                'method': 'tools/call',
+                'params': {
+                    'name': 'sala_analyze_video',
+                    'arguments': {'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'},
+                },
+            })
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['result']['isError'])
+
+        # 6. UI contains new video/file/YT-FB controls and zero forbidden dialogs
+        status, html_bytes, _ = self.req('GET', '/sala')
+        html = html_bytes.decode('utf-8')
+        for marker in ('btnAttachVideo', 'btnAttachFile', 'btnVideoLink', 'videoLinkBar', 'analizarVideoEnSala', '/api/sala/video-intel'):
+            self.assertIn(marker, html)
+        for forbidden in ('prompt(', 'confirm(', 'alert(', 'requestSubmit('):
+            self.assertNotIn(forbidden, html)
 
 
 if __name__ == '__main__':

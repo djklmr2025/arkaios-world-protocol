@@ -146,6 +146,11 @@
       border-color: var(--elemia);
       color: var(--elemia);
     }
+    .top-btn.warn {
+      background: color-mix(in srgb, #ef4444 18%, transparent);
+      border-color: #ef4444;
+      color: #fca5a5;
+    }
 
     /* ---------- Main 3-column app (Muse-style: chats | chat | live video stage) ---------- */
     .app {
@@ -361,6 +366,29 @@
     }
     .visto img { width: 15px; height: 15px; border-radius: 50%; object-fit: cover; }
 
+    .composer-notice {
+      padding: 7px 14px;
+      font-size: .78rem;
+      border-top: 1px solid var(--borde);
+      background: var(--panel-2);
+      color: var(--texto);
+    }
+    .composer-notice[hidden] { display: none; }
+    .composer-notice.err {
+      background: color-mix(in srgb, #ef4444 14%, var(--panel-2));
+      color: #fca5a5;
+      border-top-color: rgba(239, 68, 68, .45);
+    }
+    .composer-notice.warn {
+      background: color-mix(in srgb, #f59e0b 14%, var(--panel-2));
+      color: #fcd34d;
+      border-top-color: rgba(245, 158, 11, .45);
+    }
+    .composer-notice.ok {
+      background: color-mix(in srgb, #32B877 14%, var(--panel-2));
+      color: #86efac;
+      border-top-color: rgba(50, 184, 119, .45);
+    }
     .composer {
       display: flex;
       gap: 8px;
@@ -404,6 +432,202 @@
       place-items: center;
     }
     .btn-enviar svg { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* ---------- Inline multimedia & voice UI ---------- */
+    .msg-media { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .msg-media:first-child { margin-top: 0; }
+    .msg-img {
+      display: block;
+      max-width: min(340px, 100%);
+      max-height: 260px;
+      border-radius: 10px;
+      object-fit: cover;
+      cursor: zoom-in;
+      border: 1px solid rgba(255,255,255,.12);
+    }
+    .msg-audio-wrap { display: flex; align-items: center; gap: 6px; }
+    .msg-audio-wrap audio { max-width: min(290px, 100%); height: 34px; border-radius: 999px; }
+    .msg-foot {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .msg-tts-btn {
+      border: 1px solid rgba(128,128,128,.3);
+      background: rgba(0,0,0,.12);
+      color: inherit;
+      border-radius: 999px;
+      font-size: .7rem;
+      padding: 2px 7px;
+      line-height: 1.3;
+    }
+    .msg-tts-btn:hover { background: rgba(255,255,255,.12); }
+    .msg-video {
+      display: block;
+      max-width: min(360px, 100%);
+      max-height: 260px;
+      border-radius: 10px;
+      background: #000;
+      border: 1px solid rgba(255,255,255,.14);
+    }
+    .msg-file-card, .msg-vlink-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(0,0,0,.16);
+      border: 1px solid rgba(255,255,255,.14);
+      max-width: min(380px, 100%);
+    }
+    .msg-file-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .msg-file-meta { flex: 1; min-width: 120px; font-size: .78rem; line-height: 1.3; }
+    .msg-file-meta strong { display: block; word-break: break-word; }
+    .msg-file-sub { font-size: .7rem; opacity: .78; }
+    .msg-vlink-frame {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border: 0;
+      border-radius: 8px;
+      background: #000;
+    }
+    .msg-brief {
+      font-size: .75rem;
+      border-top: 1px dashed rgba(255,255,255,.16);
+      padding-top: 5px;
+    }
+    .msg-brief summary { cursor: pointer; font-weight: 600; }
+    .msg-brief pre {
+      margin: 5px 0 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: inherit;
+      font-size: .74rem;
+      max-height: 180px;
+      overflow-y: auto;
+      opacity: .92;
+    }
+    .vlink-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--borde);
+      background: var(--panel-2);
+      font-size: .76rem;
+    }
+    .vlink-bar[hidden] { display: none; }
+    .vlink-bar input[type="url"] {
+      flex: 1 1 210px;
+      background: var(--panel);
+      color: var(--texto);
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: .78rem;
+    }
+
+    .pending-media {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--borde);
+      background: var(--panel-2);
+    }
+    .pending-media[hidden] { display: none; }
+    .pending-item {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--panel);
+      border: 1px solid var(--borde);
+      border-radius: 10px;
+      padding: 4px 8px;
+      font-size: .76rem;
+    }
+    .pending-thumb { width: 42px; height: 42px; object-fit: cover; border-radius: 6px; }
+    .pending-rm {
+      border: 0;
+      background: #ef4444;
+      color: #fff;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      font-size: .72rem;
+      line-height: 1;
+      padding: 0;
+      display: grid;
+      place-items: center;
+    }
+
+    .composer-wrap {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--borde);
+      background: var(--panel);
+    }
+    .composer-wrap .composer { border-top: 0; padding-bottom: 6px; }
+    .composer-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px 8px;
+    }
+    .tool-btn {
+      border: 1px solid var(--borde);
+      background: var(--panel-2);
+      color: var(--texto-suave);
+      border-radius: 999px;
+      font-size: .74rem;
+      font-weight: 600;
+      padding: 4px 10px;
+    }
+    .tool-btn:hover { color: var(--texto); border-color: var(--acento); }
+    .tool-btn.active {
+      color: #fff;
+      background: var(--acento);
+      border-color: var(--acento);
+    }
+    .tool-btn.rec-on {
+      color: #fff;
+      background: #dc2626;
+      border-color: #ef4444;
+      animation: recPulse 1s ease-in-out infinite;
+    }
+    @keyframes recPulse { 50% { opacity: .68; } }
+    .tool-hint { font-size: .7rem; color: var(--texto-suave); margin-left: auto; }
+
+    .lightbox-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(0,0,0,.84);
+      display: grid;
+      place-items: center;
+      padding: 18px;
+    }
+    .lightbox-bg[hidden] { display: none; }
+    .lightbox-card {
+      max-width: min(92vw, 1100px);
+      max-height: 90dvh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+    .lightbox-card img {
+      max-width: 100%;
+      max-height: 80dvh;
+      border-radius: 12px;
+      box-shadow: 0 12px 40px rgba(0,0,0,.6);
+    }
+    .lightbox-actions { display: flex; gap: 10px; }
 
     /* ---------- Right column: Muse-style Live Video Stage ---------- */
     .col-stage {
@@ -625,6 +849,7 @@
         <audio id="audioPlayer"></audio>
       </div>
 
+      <button type="button" class="top-btn" id="btnAutoVoice" title="Leer automáticamente mensajes nuevos de las hermanas">🔇 Voz auto</button>
       <button type="button" class="top-btn" id="btnAuthKey" title="Configurar llave de acceso" hidden>🔑 Clave</button>
       <button type="button" class="top-btn" id="btnChimenea" title="Modo noche cálida de chimenea">🔥 Chimenea</button>
       <button type="button" class="top-btn" id="btnTheme" title="Cambiar tema claro/oscuro">☀ / ☾</button>
@@ -636,9 +861,10 @@
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;">
         <label for="authInput" style="font-size:.8rem;color:var(--texto-suave);">Llave de acceso (SALA_KEY_CO):</label>
         <input type="password" id="authInput" placeholder="Pega tu SALA_KEY_CO aquí…" style="flex:1;min-width:160px;background:var(--panel-2);color:var(--texto);border:1px solid var(--borde);border-radius:8px;padding:6px 10px;font-size:.82rem;" />
-        <button type="submit" class="btn-libre" style="margin-left:0;">Guardar</button>
+        <button type="button" id="btnAuthSave" class="btn-libre" style="margin-left:0;">Guardar</button>
         <button type="button" id="authCancel" class="top-btn">Cerrar</button>
       </div>
+      <span id="authFeedback" style="font-size:.76rem;color:#F87171;width:100%;" hidden></span>
       <div id="coArchiveTools" hidden style="display:none;flex-wrap:wrap;gap:8px;align-items:center;padding-top:8px;border-top:1px dashed var(--borde);width:100%;">
         <span style="font-size:.76rem;color:var(--texto-suave);margin-right:auto;">🔒 Control privado C.O. · Archivar chat en caché (oculta la vista sin perder contexto):</span>
         <button type="button" id="btnArchiveRoom" class="top-btn" style="border-color:var(--elemia);color:var(--elemia);">🧹 Archivar esta sala</button>
@@ -672,23 +898,63 @@
 
         <div class="mensajes" id="mensajes" aria-live="polite"></div>
 
-        <form class="composer" id="composer">
-          <select class="sender-select" id="senderSelect" aria-label="Hablar como">
-            <option value="co">C.O.</option>
-            <option value="elemia">ELEMIA</option>
-            <option value="nina">Nina</option>
-            <option value="chai">Chai</option>
-            <option value="nora">Nora</option>
-          </select>
-          <textarea id="entrada" rows="1" placeholder="Escribe un mensaje en la sala…" aria-label="Escribe un mensaje"></textarea>
-          <button type="submit" class="btn-enviar" aria-label="Enviar mensaje">
-            <svg viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
-          </button>
-        </form>
+        <div id="composerNotice" class="composer-notice" role="status" hidden></div>
+
+        <div id="pendingMediaBar" class="pending-media" hidden></div>
+
+        <div id="videoLinkBar" class="vlink-bar" hidden>
+          <input type="url" id="videoLinkInput" placeholder="Pega enlace de YouTube o Facebook (https://...)…" aria-label="Enlace de video" />
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+            <input type="checkbox" id="videoLinkExtract" checked />
+            <span>Separar audio y traducir</span>
+          </label>
+          <button type="button" id="btnVideoLinkGo" class="tool-btn active">🧠 Analizar y enviar</button>
+          <button type="button" id="btnVideoLinkClose" class="tool-btn">✕</button>
+        </div>
+
+        <div class="composer-wrap">
+          <form class="composer" id="composer">
+            <select class="sender-select" id="senderSelect" aria-label="Hablar como">
+              <option value="co">C.O.</option>
+              <option value="elemia">ELEMIA</option>
+              <option value="nina">Nina</option>
+              <option value="chai">Chai</option>
+              <option value="nora">Nora</option>
+            </select>
+            <textarea id="entrada" rows="1" placeholder="Escribe un mensaje, pega captura (Ctrl+V) o enlace YT/FB…" aria-label="Escribe un mensaje"></textarea>
+            <button type="button" id="btnEnviar" class="btn-enviar" aria-label="Enviar mensaje">
+              <svg viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+            </button>
+          </form>
+          <div class="composer-tools">
+            <button type="button" id="btnAttachImg" class="tool-btn" title="Adjuntar imagen o captura">📷 Captura</button>
+            <button type="button" id="btnRecordAudio" class="tool-btn" title="Grabar nota de voz con micrófono">🎙️ Voz</button>
+            <button type="button" id="btnAttachAudio" class="tool-btn" title="Subir archivo de audio">🎵 Audio</button>
+            <button type="button" id="btnAttachVideo" class="tool-btn" title="Subir video (MP4/WebM/MOV hasta 25 MB)">🎬 Video</button>
+            <button type="button" id="btnAttachFile" class="tool-btn" title="Subir archivo general (PDF, Docs, ZIP, código hasta 25 MB)">📎 Archivo</button>
+            <button type="button" id="btnVideoLink" class="tool-btn" title="Analizar enlace de YouTube o Facebook para las agentes">🔗 Video YT/FB</button>
+            <button type="button" id="btnTtsMode" class="tool-btn" title="Adjuntar clip de voz hablado al texto">🗣️ Texto→Voz</button>
+            <span class="tool-hint">Ctrl+V pega capturas</span>
+            <input type="file" id="imgUploadInput" accept="image/*" multiple hidden />
+            <input type="file" id="audioUploadInput" accept="audio/*" hidden />
+            <input type="file" id="videoUploadInput" accept="video/*" hidden />
+            <input type="file" id="fileUploadInput" accept=".pdf,.txt,.md,.csv,.json,.yaml,.yml,.xml,.html,.css,.js,.py,.sql,.log,.zip,.tar,.gz,.7z,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.rtf,.odt,.svg,.srt,.vtt" multiple hidden />
+          </div>
+        </div>
       </section>
 
       <!-- Columna derecha (estilo Muse): Video en vivo grande frente al chat -->
       <aside class="col-stage" id="stagePanel" aria-label="Avatar en vivo y estados"></aside>
+    </div>
+  </div>
+
+  <div id="mediaLightbox" class="lightbox-bg" hidden role="dialog" aria-modal="true" aria-label="Vista previa de imagen">
+    <div class="lightbox-card">
+      <img id="lightboxImg" src="" alt="Captura ampliada" />
+      <div class="lightbox-actions">
+        <a id="lightboxDownload" class="top-link" href="#" download>⬇ Descargar</a>
+        <button type="button" id="lightboxClose" class="top-btn">✕ Cerrar</button>
+      </div>
     </div>
   </div>
 
@@ -755,6 +1021,66 @@
       return null;
     }
 
+    const _seenMsgIds = new Set();
+    let _initialPollDone = false;
+    let autoVoiceOn = false;
+    let ttsSendOn = false;
+    let authModeFromServer = "none";
+    const SISTER_TTS_PROFILES = {
+      nina:   { pitch: 1.15, rate: 1.03 },
+      elemia: { pitch: 1.00, rate: 0.98 },
+      chai:   { pitch: 1.10, rate: 1.06 },
+      nora:   { pitch: 1.18, rate: 1.00 },
+      co:     { pitch: 0.90, rate: 1.00 }
+    };
+
+    function speakMessageText(senderId, text) {
+      const clean = String(text || "").trim();
+      if (!clean || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.lang = "es-MX";
+        const prof = SISTER_TTS_PROFILES[senderId] || SISTER_TTS_PROFILES.nina;
+        utter.pitch = prof.pitch;
+        utter.rate = prof.rate;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const esFemale = voices.find((v) => /^es/i.test(v.lang) && /(dalia|elvira|salome|elena|helena|sabina|paulina|monica|laura|paloma|female)/i.test(v.name));
+        const esAny = esFemale || voices.find((v) => /^es[-_]?MX/i.test(v.lang)) || voices.find((v) => /^es/i.test(v.lang));
+        if (esAny) utter.voice = esAny;
+        window.speechSynthesis.speak(utter);
+      } catch (_) {}
+    }
+
+    function safeMediaSrc(url) {
+      const u = String(url || "").trim();
+      if (u.startsWith("/api/sala/media/") || u.startsWith("/assets/sala/") || u.startsWith("https://") || u.startsWith("data:image/") || u.startsWith("data:audio/")) {
+        return u;
+      }
+      return "";
+    }
+
+    function safeFrameSrc(url) {
+      const u = String(url || "").trim();
+      if (
+        u.startsWith("https://www.youtube-nocookie.com/embed/") ||
+        u.startsWith("https://www.youtube.com/embed/") ||
+        u.startsWith("https://www.facebook.com/plugins/video.php") ||
+        u.startsWith("https://web.facebook.com/plugins/video.php")
+      ) {
+        return u;
+      }
+      return "";
+    }
+
+    function formatBytes(n) {
+      const num = Number(n || 0);
+      if (!Number.isFinite(num) || num <= 0) return "";
+      if (num < 1024) return `${num} B`;
+      if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+      return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
     function pintarLista(force) {
       const sig = salaActual + "|" + JSON.stringify(Object.keys(SALAS).map((s) => {
         const u = ultimoMensaje(s);
@@ -768,7 +1094,19 @@
       Object.keys(SALAS).forEach((sala) => {
         const s = SALAS[sala];
         const ult = ultimoMensaje(sala);
-        const prev = ult ? ((ult.de === "co" ? "C.O.: " : "") + ult.texto) : "";
+        let prev = "";
+        if (ult) {
+          let resumen = ult.texto || "";
+          if (!resumen && Array.isArray(ult.attachments) && ult.attachments.length) {
+            const firstKind = ult.attachments[0].kind;
+            resumen = firstKind === "audio" ? "🎙️ Audio"
+              : firstKind === "video" ? "🎬 Video"
+              : firstKind === "file" ? `📎 ${ult.attachments[0].name || "Archivo"}`
+              : firstKind === "video_link" ? "🔗 Video YT/FB"
+              : "🖼️ Imagen";
+          }
+          prev = (ult.de === "co" ? "C.O.: " : "") + resumen;
+        }
         const icono = sala === "grupal" ? grupoHTML(46) : avatarHTML(s.duena, 46, true);
         const h = s.duena ? state.sisters[s.duena] : null;
         const stLine = h ? `<span class="st-mini" style="color:${esc(h.st.color)}">${esc(h.st.etiqueta)}</span>` : "";
@@ -804,10 +1142,92 @@
       }
     }
 
+    function attachmentsHTML(m) {
+      const list = Array.isArray(m.attachments) ? m.attachments : [];
+      if (!list.length) return "";
+      const items = list.map((att) => {
+        if (!att) return "";
+        const src = safeMediaSrc(att.url);
+        if (!src) return "";
+
+        if (att.kind === "image") {
+          return `<img class="msg-img" src="${esc(src)}" data-lightbox-src="${esc(src)}" alt="${esc(att.name || "Captura")}" loading="lazy" />`;
+        }
+        if (att.kind === "audio") {
+          return `<div class="msg-audio-wrap"><audio controls preload="metadata" src="${esc(src)}"></audio></div>`;
+        }
+        if (att.kind === "video") {
+          const medMatch = src.match(/^\/api\/sala\/media\/(med_[a-f0-9]+)$/);
+          const medId = medMatch ? medMatch[1] : "";
+          const audioSrc = safeMediaSrc(att.audio_url);
+          const briefText = att.transcript || att.agent_brief || "";
+          return `<div class="msg-vlink-card">` +
+            `<video class="msg-video" controls playsinline preload="metadata" src="${esc(src)}"></video>` +
+            `<div class="msg-file-row">` +
+              `<span class="msg-file-sub">${esc(att.name || "Video")}${att.size ? " · " + esc(formatBytes(att.size)) : ""}</span>` +
+              (medId ? `<button type="button" class="msg-tts-btn" data-analyze-media="${esc(medId)}">🎵 Separar audio / Traducir</button>` : "") +
+              `<a class="msg-tts-btn" href="${esc(src)}" download="${esc(att.name || "video.mp4")}">⬇</a>` +
+            `</div>` +
+            (audioSrc ? `<div class="msg-audio-wrap"><audio controls preload="metadata" src="${esc(audioSrc)}"></audio></div>` : "") +
+            (briefText ? `<details class="msg-brief"><summary>🧠 Info / Transcripción para agentes</summary><pre>${esc(briefText)}</pre></details>` : "") +
+          `</div>`;
+        }
+        if (att.kind === "file") {
+          const storageLabel = att.storage === "gdrive_ssass" ? "Drive SSASS" : (att.storage === "mongodb" ? "MongoDB" : "Local");
+          const sizeStr = formatBytes(att.size);
+          const previewHtml = att.text_preview
+            ? `<details class="msg-brief"><summary>📄 Vista previa para agentes</summary><pre>${esc(att.text_preview)}</pre></details>`
+            : "";
+          const driveLink = (att.drive_url && att.drive_url.startsWith("https://"))
+            ? `<a class="msg-tts-btn" href="${esc(att.drive_url)}" target="_blank" rel="noopener noreferrer">☁️ Drive</a>`
+            : "";
+          return `<div class="msg-file-card">` +
+            `<div class="msg-file-row">` +
+              `<span>📎</span>` +
+              `<div class="msg-file-meta"><strong>${esc(att.name || "Archivo")}</strong>` +
+              `<span class="msg-file-sub">${[sizeStr, storageLabel].filter(Boolean).join(" · ")}</span></div>` +
+              driveLink +
+              `<a class="msg-tts-btn" href="${esc(src)}" download="${esc(att.name || "archivo")}">⬇ Descargar</a>` +
+            `</div>` +
+            previewHtml +
+          `</div>`;
+        }
+        if (att.kind === "video_link") {
+          const frameSrc = safeFrameSrc(att.embed_url);
+          const audioSrc = safeMediaSrc(att.audio_url);
+          const thumbSrc = safeMediaSrc(att.thumbnail_url);
+          const briefText = att.agent_brief || att.transcript || "";
+          const platBadge = att.platform === "facebook" ? "Facebook" : "YouTube";
+          return `<div class="msg-vlink-card">` +
+            `<div class="msg-file-row">` +
+              `<span>📺</span>` +
+              `<div class="msg-file-meta"><strong>${esc(att.title || att.name || "Enlace de video")}</strong>` +
+              `<span class="msg-file-sub">${esc(platBadge)}${att.author ? " · " + esc(att.author) : ""}</span></div>` +
+              `<a class="msg-tts-btn" href="${esc(src)}" target="_blank" rel="noopener noreferrer">↗ Abrir</a>` +
+            `</div>` +
+            (frameSrc ? `<iframe class="msg-vlink-frame" src="${esc(frameSrc)}" loading="lazy" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`
+              : (thumbSrc ? `<img class="msg-img" src="${esc(thumbSrc)}" alt="Miniatura" loading="lazy" />` : "")) +
+            `<div class="msg-file-row">` +
+              `<button type="button" class="msg-tts-btn" data-analyze-url="${esc(src)}">🧠 Separar audio y traducir</button>` +
+            `</div>` +
+            (audioSrc ? `<div class="msg-audio-wrap"><audio controls preload="metadata" src="${esc(audioSrc)}"></audio></div>` : "") +
+            (briefText ? `<details class="msg-brief"><summary>🧠 Resumen / Traducción para agentes</summary><pre>${esc(briefText)}</pre></details>` : "") +
+          `</div>`;
+        }
+        return "";
+      }).filter(Boolean).join("");
+      return items ? `<div class="msg-media">${items}</div>` : "";
+    }
+
     function burbujaHTML(m) {
       if (m.tipo === "aviso") {
         return `<div class="aviso">${esc(m.texto)}</div>`;
       }
+      const textHtml = m.texto ? `<div>${esc(m.texto)}</div>` : "";
+      const mediaHtml = attachmentsHTML(m);
+      const ttsBtn = m.texto
+        ? `<div class="msg-foot"><button type="button" class="msg-tts-btn" data-tts-sender="${esc(m.de || "nina")}" data-tts-text="${esc(m.texto)}" title="Escuchar en voz alta">🔊 Escuchar</button></div>`
+        : "";
       if (m.de === "co") {
         let visto = "";
         if (m.visto && m.visto.length) {
@@ -817,13 +1237,13 @@
           }).join("") + `</div>`;
         }
         return `<div class="msg mio"><div class="cuerpo"><p class="quien">${esc(m.nombre || "C.O.")}<span class="hora">${esc(m.hora)}</span></p>` +
-          `<div class="burbuja">${esc(m.texto)}</div>${visto}</div></div>`;
+          `<div class="burbuja">${textHtml}${mediaHtml}${ttsBtn}</div>${visto}</div></div>`;
       }
       const h = state.sisters[m.de];
       const color = h ? h.color : "var(--texto)";
       return `<div class="msg">${avatarHTML(m.de, 34, false)}` +
         `<div class="cuerpo"><p class="quien" style="color:${esc(color)}">${esc(m.nombre || (h ? h.nombre : m.de))}<span class="hora">${esc(m.hora)}</span></p>` +
-        `<div class="burbuja">${esc(m.texto)}</div></div></div>`;
+        `<div class="burbuja">${textHtml}${mediaHtml}${ttsBtn}</div></div></div>`;
     }
 
     function pintarMensajes(forceScroll) {
@@ -906,7 +1326,7 @@
               `<button type="button" class="color-dot${colorElegido[targetId] === c ? " sel" : ""}" data-color-dot="${targetId}:${c}" style="--c:${c}" aria-label="Color ${c}"></button>`
             ).join("") +
           `</span>` +
-          `<button type="submit" class="btn-libre">Poner estado</button>` +
+          `<button type="button" class="btn-libre" data-libre-submit="${targetId}">Poner estado</button>` +
         `</form>` +
         `</div>`;
 
@@ -915,24 +1335,55 @@
 
     async function cargarEstado(forceScroll) {
       try {
-        const res = await fetch("/api/sala/state", { cache: "no-store" });
+        const res = await fetch("/api/sala/state", { cache: "no-store", credentials: "same-origin" });
         if (!res.ok) return;
         const data = await res.json();
         if (!data.ok) return;
         state = data;
+
+        const incomingToPlay = [];
+        Object.keys(data.rooms || {}).forEach((rm) => {
+          (data.rooms[rm] || []).forEach((m) => {
+            if (!m || !m.id) return;
+            if (!_seenMsgIds.has(m.id)) {
+              _seenMsgIds.add(m.id);
+              if (_initialPollDone && rm === salaActual && m.tipo === "mensaje" && m.de && m.de !== "co") {
+                incomingToPlay.push(m);
+              }
+            }
+          });
+        });
+        _initialPollDone = true;
+
         const badge = $("dbBadge");
+        const driveOn = Boolean(data.media_storage && data.media_storage.configured);
         if (data.backend === "mongodb") {
-          badge.textContent = "MongoDB 24/7";
+          badge.textContent = driveOn ? "MongoDB + Drive" : "MongoDB 24/7";
           badge.classList.add("mongo");
         } else {
-          badge.textContent = "Local JSON";
+          badge.textContent = driveOn ? "Local + Drive" : "Local JSON";
           badge.classList.remove("mongo");
+        }
+        if (driveOn) {
+          badge.title = `SSASS Drive activo (carpeta ${data.media_storage.folder_id})`;
         }
         $("btnAuthKey").hidden = !data.auth_enabled && !coVerified;
         pintarLista(false);
         pintarEncabezado();
         pintarMensajes(forceScroll);
         pintarStage(false);
+
+        if (autoVoiceOn && incomingToPlay.length) {
+          const newest = incomingToPlay[incomingToPlay.length - 1];
+          const audioAtt = Array.isArray(newest.attachments)
+            ? newest.attachments.find((a) => a && a.kind === "audio" && safeMediaSrc(a.url))
+            : null;
+          if (audioAtt) {
+            try { new Audio(safeMediaSrc(audioAtt.url)).play().catch(() => {}); } catch (_) {}
+          } else if (newest.texto) {
+            speakMessageText(newest.de, newest.texto);
+          }
+        }
       } catch (err) {
         console.warn("Poll error:", err);
       }
@@ -951,30 +1402,71 @@
       try { localStorage.removeItem(k); } catch (_) {}
     }
 
+    function sanitizeKey(raw) {
+      let s = String(raw || "").trim();
+      s = s.replace(/^Bearer\s+/i, "").trim();
+      if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        s = s.slice(1, -1).trim();
+      }
+      return s.replace(/[^\x21-\x7E]/g, "");
+    }
+
     function authHeaders() {
       const h = { "Content-Type": "application/json" };
-      const k = (safeGet("sala_bearer_key") || "").trim();
+      const k = sanitizeKey(safeGet("sala_bearer_key") || "");
       if (k) h["Authorization"] = "Bearer " + k;
       return h;
     }
 
     let pendingSendAfterAuth = false;
     let coVerified = false;
+    let authEnabledFromServer = false;
+    let verifiedIdentity = null;
+    let sendingInFlight = false;
+    let pendingArchiveScope = null;
+    let pendingArchiveTimer = null;
+
+    function mostrarAvisoComposer(texto, tipo = "err") {
+      const box = $("composerNotice");
+      if (!box) return;
+      box.textContent = texto;
+      box.className = "composer-notice " + (tipo || "err");
+      box.hidden = false;
+    }
+    function limpiarAvisoComposer() {
+      const box = $("composerNotice");
+      if (!box) return;
+      box.hidden = true;
+      box.textContent = "";
+      box.className = "composer-notice";
+    }
 
     async function verificarIdentidadCO() {
       try {
         const res = await fetch("/api/sala/whoami", {
           headers: authHeaders(),
+          credentials: "same-origin",
           cache: "no-store"
         });
         if (!res.ok) {
           coVerified = false;
+          verifiedIdentity = null;
+          authModeFromServer = "none";
         } else {
           const info = await res.json();
+          authEnabledFromServer = Boolean(info.auth_enabled);
+          verifiedIdentity = info.identity || null;
+          authModeFromServer = info.auth_mode || "none";
           coVerified = Boolean(info.ok && info.is_co);
+          if (verifiedIdentity && $("senderSelect")) {
+            const hasOpt = Array.from($("senderSelect").options).some((o) => o.value === verifiedIdentity);
+            if (hasOpt) $("senderSelect").value = verifiedIdentity;
+          }
         }
       } catch (_) {
         coVerified = false;
+        verifiedIdentity = null;
+        authModeFromServer = "none";
       }
       const box = $("coArchiveTools");
       if (box) {
@@ -984,6 +1476,7 @@
       if ($("btnAuthKey") && coVerified) {
         $("btnAuthKey").hidden = false;
       }
+      actualizarBtnClave();
       return coVerified;
     }
 
@@ -992,12 +1485,24 @@
       const etiqueta = scope === "all"
         ? "TODAS las salas"
         : (SALAS[scope] ? SALAS[scope].nombre : scope);
-      const ok = window.confirm(
-        `¿Archivar en caché los mensajes visibles de ${etiqueta}?\n\n` +
-        `No se pierden: quedan guardados en los archivos de caché para mantener el contexto de las tareas, y la pantalla quedará limpia.`
-      );
-      if (!ok) return;
       const st = $("archiveStatus");
+      if (pendingArchiveScope !== scope) {
+        pendingArchiveScope = scope;
+        if (pendingArchiveTimer) clearTimeout(pendingArchiveTimer);
+        pendingArchiveTimer = setTimeout(() => {
+          pendingArchiveScope = null;
+        }, 8000);
+        if (st) {
+          st.hidden = false;
+          st.textContent = `Pulsa otra vez para confirmar archivar ${etiqueta} en caché (se oculta la vista sin perder contexto).`;
+        }
+        return;
+      }
+      pendingArchiveScope = null;
+      if (pendingArchiveTimer) {
+        clearTimeout(pendingArchiveTimer);
+        pendingArchiveTimer = null;
+      }
       if (st) {
         st.hidden = false;
         st.textContent = "Archivando en caché…";
@@ -1006,6 +1511,7 @@
         const res = await fetch("/api/sala/archive", {
           method: "POST",
           headers: authHeaders(),
+          credentials: "same-origin",
           body: JSON.stringify({
             sala: scope,
             motivo: "Limpieza manual desde control privado de C.O."
@@ -1034,7 +1540,7 @@
         const hash = String(window.location.hash || "");
         const match = hash.match(/(?:^|[#&])key=([^&]+)/i);
         if (match && match[1]) {
-          const decoded = decodeURIComponent(match[1]).trim();
+          const decoded = sanitizeKey(decodeURIComponent(match[1]));
           if (decoded) {
             safeSet("sala_bearer_key", decoded);
             if (window.history && window.history.replaceState) {
@@ -1054,7 +1560,12 @@
       if (lbl) {
         lbl.textContent = motivo || "Falta tu llave (SALA_KEY_CO) en este navegador para enviar:";
       }
-      $("authInput").value = safeGet("sala_bearer_key") || "";
+      const fb = $("authFeedback");
+      if (fb) {
+        fb.hidden = true;
+        fb.textContent = "";
+      }
+      $("authInput").value = sanitizeKey(safeGet("sala_bearer_key") || "");
       $("authInput").focus();
       verificarIdentidadCO();
     }
@@ -1074,96 +1585,645 @@
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
     });
-    $("authBar").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const clean = $("authInput").value.trim();
-      if (clean) safeSet("sala_bearer_key", clean);
-      else safeDel("sala_bearer_key");
+
+    async function guardarClave() {
+      const clean = sanitizeKey($("authInput").value);
+      $("authInput").value = clean;
+      if (clean) {
+        safeSet("sala_bearer_key", clean);
+        try {
+          await fetch("/api/sala/session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ key: clean })
+          });
+        } catch (_) {}
+      } else {
+        safeDel("sala_bearer_key");
+        try {
+          await fetch("/api/sala/session/clear", { method: "POST", credentials: "same-origin" });
+        } catch (_) {}
+      }
+      await verificarIdentidadCO();
+      const fb = $("authFeedback");
+      if (clean && authEnabledFromServer && !verifiedIdentity) {
+        if (fb) {
+          fb.textContent = "Esa llave no fue reconocida por el servidor. Verifica tu SALA_KEY_CO (sin espacios ni 'Bearer ').";
+          fb.hidden = false;
+        }
+        mostrarAvisoComposer("La llave guardada no es válida en el servidor. Revísala arriba.", "err");
+        return;
+      }
+      if (fb) {
+        fb.hidden = true;
+        fb.textContent = "";
+      }
       $("authBar").hidden = true;
       $("authBar").style.display = "none";
-      actualizarBtnClave();
-      await verificarIdentidadCO();
+      limpiarAvisoComposer();
       if (clean && pendingSendAfterAuth) {
         pendingSendAfterAuth = false;
-        const texto = $("entrada").value.trim();
-        if (texto) {
-          const ok = await enviarMensaje(salaActual, $("senderSelect").value, texto);
-          if (ok) {
-            $("entrada").value = "";
-            $("entrada").style.height = "auto";
-          }
-        }
+        await dispararEnvio();
       }
+    }
+    $("btnAuthSave").addEventListener("click", guardarClave);
+    $("authInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        guardarClave();
+      }
+    });
+    $("authBar").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      guardarClave();
     });
 
     function actualizarBtnClave() {
-      const has = Boolean((safeGet("sala_bearer_key") || "").trim());
-      $("btnAuthKey").textContent = has ? "🔑 Clave ✓" : "🔑 Falta clave";
-      $("btnAuthKey").classList.toggle("active", has);
-      if ($("entrada")) {
-        $("entrada").placeholder = has
-          ? "Escribe un mensaje en la sala..."
-          : "Falta tu SALA_KEY_CO — haz clic en 🔑 Falta clave arriba para enviar...";
+      const has = Boolean(sanitizeKey(safeGet("sala_bearer_key") || ""));
+      const isVerified = Boolean(verifiedIdentity);
+      const btn = $("btnAuthKey");
+      if (!btn) return;
+      if (isVerified) {
+        btn.textContent = authModeFromServer === "local_auto" ? "🔑 C.O. Local ✓" : "🔑 Clave ✓";
+        btn.title = `Identidad verificada: ${verifiedIdentity.toUpperCase()} (${authModeFromServer})`;
+        btn.classList.add("active");
+        btn.classList.remove("warn");
+        if ($("entrada")) {
+          $("entrada").placeholder = "Escribe un mensaje o pega una captura (Ctrl+V)…";
+        }
+      } else if (has && authEnabledFromServer && !verifiedIdentity) {
+        btn.textContent = "🔑 Clave inválida";
+        btn.title = "La llave guardada fue rechazada por el servidor";
+        btn.classList.remove("active");
+        btn.classList.add("warn");
+        if ($("entrada")) {
+          $("entrada").placeholder = "Llave inválida — haz clic en 🔑 Clave inválida arriba y verifica tu SALA_KEY_CO...";
+        }
+      } else if (has) {
+        btn.textContent = "🔑 Clave ✓";
+        btn.title = "Llave configurada";
+        btn.classList.add("active");
+        btn.classList.remove("warn");
+      } else {
+        btn.textContent = "🔑 Falta clave";
+        btn.title = "Configurar llave de acceso";
+        btn.classList.remove("active");
+        btn.classList.remove("warn");
+        if ($("entrada")) {
+          $("entrada").placeholder = "Falta tu SALA_KEY_CO — haz clic en 🔑 Falta clave arriba para enviar...";
+        }
       }
     }
     actualizarBtnClave();
 
     async function cambiarEstado(payload) {
-      const res = await fetch("/api/sala/status", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify(payload)
-      });
-      if (res.status === 401) { pedirClave("Falta tu llave (SALA_KEY_CO) o no es válida:"); return false; }
-      if (res.ok) { await cargarEstado(false); return true; }
-      return false;
-    }
-
-    async function enviarMensaje(sala, de, texto) {
-      const res = await fetch("/api/sala/messages", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ sala, de, texto })
-      });
-      if (res.status === 401) {
-        pendingSendAfterAuth = true;
-        pedirClave("Falta tu SALA_KEY_CO en este navegador (pégala y pulsa Guardar para enviar tu mensaje):");
+      try {
+        const res = await fetch("/api/sala/status", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+          pedirClave("Falta tu llave (SALA_KEY_CO) o no es válida:");
+          mostrarAvisoComposer("Necesitas una clave válida para cambiar el estado.", "warn");
+          return false;
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          mostrarAvisoComposer(`No se pudo cambiar estado (HTTP ${res.status}): ${err.message || "error"}`, "err");
+          return false;
+        }
+        limpiarAvisoComposer();
+        await cargarEstado(false);
+        return true;
+      } catch (err) {
+        mostrarAvisoComposer(`Error de conexión al cambiar estado: ${err?.message || err}`, "err");
         return false;
       }
-      if (res.status === 403) {
-        $("senderSelect").value = "co";
-        const err = await res.json().catch(() => ({}));
-        alert("No se pudo enviar: " + (err.message || "tu llave no coincide con el remitente elegido (usa C.O.)."));
-        return false;
-      }
-      if (res.ok) { await cargarEstado(true); return true; }
-      return false;
     }
 
-    $("composer").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const texto = $("entrada").value.trim();
-      if (!texto) return;
-      const de = $("senderSelect").value;
-      const ok = await enviarMensaje(salaActual, de, texto);
+    const pendingMedia = [];
+    let mediaRecorder = null;
+    let recChunks = [];
+    let recStream = null;
+    let recTimer = null;
+    let recStartedAt = 0;
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function resizeImageIfNeeded(file) {
+      if (!file || !/^image\//i.test(file.type || "")) return file;
+      if (file.size <= 1000000 || /gif/i.test(file.type)) return file;
+      try {
+        const dataUrl = await blobToDataUrl(file);
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl; });
+        const maxDim = 1600;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        const outBlob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.84));
+        if (outBlob && outBlob.size > 0 && outBlob.size < file.size) {
+          return new File([outBlob], (file.name || "captura").replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+        }
+      } catch (_) {}
+      return file;
+    }
+
+    const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+    const BLOCKED_EXTS = /\.(exe|bat|cmd|com|msi|msp|scr|pif|hta|vbs|vbe|ps1|psm1|dll|sys|cpl|reg|lnk)$/i;
+
+    function renderPendingMedia() {
+      const bar = $("pendingMediaBar");
+      if (!bar) return;
+      if (!pendingMedia.length) {
+        bar.hidden = true;
+        bar.innerHTML = "";
+        return;
+      }
+      bar.hidden = false;
+      bar.innerHTML = pendingMedia.map((item, idx) => {
+        let preview = "";
+        if (item.kind === "image") {
+          preview = `<img class="pending-thumb" src="${esc(item.previewUrl)}" alt="${esc(item.name)}" />`;
+        } else if (item.kind === "audio") {
+          preview = `<span>🎙️</span><audio controls src="${esc(item.previewUrl)}" style="height:28px;max-width:170px;"></audio>`;
+        } else if (item.kind === "video") {
+          preview = `<span>🎬</span><video src="${esc(item.previewUrl)}" muted style="height:40px;max-width:72px;border-radius:6px;object-fit:cover;"></video>`;
+        } else {
+          preview = `<span>📎</span><span style="opacity:.75;">${esc(formatBytes(item.file?.size))}</span>`;
+        }
+        return `<div class="pending-item">${preview}<span>${esc(item.name)}</span>` +
+          `<button type="button" class="pending-rm" data-rm-pending="${idx}" title="Quitar">×</button></div>`;
+      }).join("");
+    }
+
+    async function queueImageFile(rawFile) {
+      if (!rawFile || pendingMedia.length >= 6) return;
+      const file = await resizeImageIfNeeded(rawFile);
+      if (file.size > MAX_UPLOAD_BYTES) {
+        mostrarAvisoComposer("La imagen supera 25 MB.", "warn");
+        return;
+      }
+      pendingMedia.push({
+        kind: "image",
+        file,
+        mime: file.type || "image/png",
+        name: file.name || "captura.png",
+        previewUrl: URL.createObjectURL(file)
+      });
+      renderPendingMedia();
+    }
+
+    function queueAudioBlob(blob, mime, name, durationS) {
+      if (!blob || pendingMedia.length >= 6) return;
+      if (blob.size > MAX_UPLOAD_BYTES) {
+        mostrarAvisoComposer("El audio supera 25 MB.", "warn");
+        return;
+      }
+      pendingMedia.push({
+        kind: "audio",
+        file: blob,
+        mime: (mime || blob.type || "audio/webm").split(";")[0].trim(),
+        name: name || "nota-voz.webm",
+        duration_s: durationS || null,
+        previewUrl: URL.createObjectURL(blob)
+      });
+      renderPendingMedia();
+    }
+
+    function queueVideoFile(rawFile) {
+      if (!rawFile || pendingMedia.length >= 6) return;
+      if (rawFile.size > MAX_UPLOAD_BYTES) {
+        mostrarAvisoComposer("El video supera el límite de 25 MB.", "warn");
+        return;
+      }
+      pendingMedia.push({
+        kind: "video",
+        file: rawFile,
+        mime: (rawFile.type || "video/mp4").split(";")[0].trim(),
+        name: rawFile.name || "video.mp4",
+        previewUrl: URL.createObjectURL(rawFile)
+      });
+      renderPendingMedia();
+    }
+
+    function queueGeneralFile(rawFile) {
+      if (!rawFile || pendingMedia.length >= 6) return;
+      if (BLOCKED_EXTS.test(rawFile.name || "")) {
+        mostrarAvisoComposer("Por seguridad no se permiten ejecutables (.exe/.bat/.ps1/etc.).", "err");
+        return;
+      }
+      if (rawFile.size > MAX_UPLOAD_BYTES) {
+        mostrarAvisoComposer("El archivo supera el límite de 25 MB.", "warn");
+        return;
+      }
+      pendingMedia.push({
+        kind: "file",
+        file: rawFile,
+        mime: (rawFile.type || "application/octet-stream").split(";")[0].trim(),
+        name: rawFile.name || "archivo.bin"
+      });
+      renderPendingMedia();
+    }
+
+    async function uploadPendingMedia() {
+      const uploaded = [];
+      for (const item of pendingMedia) {
+        const headers = {
+          "Content-Type": item.mime || "application/octet-stream",
+          "X-Filename": encodeURIComponent(item.name || "archivo"),
+          "X-Kind": item.kind
+        };
+        if (item.duration_s != null) headers["X-Duration"] = String(item.duration_s);
+        const k = sanitizeKey(safeGet("sala_bearer_key") || "");
+        if (k) headers["Authorization"] = "Bearer " + k;
+
+        const res = await fetch("/api/sala/media", {
+          method: "POST",
+          headers,
+          credentials: "same-origin",
+          body: item.file
+        });
+        if (res.status === 401) {
+          throw { status: 401 };
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok || !data.url) {
+          throw new Error(data.message || `Error subiendo archivo (HTTP ${res.status})`);
+        }
+        uploaded.push({
+          kind: data.kind || item.kind,
+          url: data.url,
+          mime: data.mime || item.mime,
+          name: data.filename || item.name,
+          ...(data.size != null ? { size: data.size } : {}),
+          ...(data.storage ? { storage: data.storage } : {}),
+          ...(data.drive_url ? { drive_url: data.drive_url } : {}),
+          ...(data.text_preview ? { text_preview: data.text_preview } : {}),
+          ...(data.duration_s != null ? { duration_s: data.duration_s } : {})
+        });
+      }
+      return uploaded;
+    }
+
+    async function analizarVideoEnSala({ url = null, mediaId = null, extractAudio = true, btnEl = null }) {
+      const prevLabel = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ Analizando…";
+      }
+      mostrarAvisoComposer("Analizando video y preparando audio/resumen para las agentes…", "warn");
+      try {
+        const res = await fetch("/api/sala/video-intel", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify({
+            ...(url ? { url } : {}),
+            ...(mediaId ? { media_id: mediaId } : {}),
+            extract_audio: extractAudio,
+            transcribe: true,
+            post_to_sala: salaActual
+          })
+        });
+        if (res.status === 401) {
+          pedirClave("Falta tu SALA_KEY_CO o no es válida para analizar videos:");
+          mostrarAvisoComposer("Llave faltante o inválida (HTTP 401).", "warn");
+          return false;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          mostrarAvisoComposer(data.message || `No se pudo analizar el video (HTTP ${res.status})`, "err");
+          return false;
+        }
+        limpiarAvisoComposer();
+        await cargarEstado(true);
+        return true;
+      } catch (err) {
+        mostrarAvisoComposer(`Error al analizar video: ${err?.message || err}`, "err");
+        return false;
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = prevLabel;
+        }
+      }
+    }
+
+    async function enviarMensaje(sala, de, texto, attachments = [], generateAudio = false) {
+      let sender = de;
+      if (authEnabledFromServer && verifiedIdentity && sender !== verifiedIdentity) {
+        sender = verifiedIdentity;
+        if ($("senderSelect")) $("senderSelect").value = verifiedIdentity;
+      }
+      try {
+        const payload = { sala, de: sender, texto };
+        if (attachments && attachments.length) payload.attachments = attachments;
+        if (generateAudio) payload.generate_audio = true;
+        const res = await fetch("/api/sala/messages", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+          pendingSendAfterAuth = true;
+          pedirClave("Falta tu SALA_KEY_CO o no es válida (pégala y pulsa Guardar para enviar):");
+          mostrarAvisoComposer("Llave faltante o inválida (HTTP 401). Pega tu SALA_KEY_CO arriba y pulsa Guardar.", "warn");
+          return false;
+        }
+        if (res.status === 403) {
+          const targetId = verifiedIdentity || "co";
+          if ($("senderSelect")) $("senderSelect").value = targetId;
+          const err = await res.json().catch(() => ({}));
+          mostrarAvisoComposer("No se pudo enviar (HTTP 403): " + (err.message || "tu llave no coincide con el remitente elegido."), "err");
+          return false;
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          mostrarAvisoComposer(`No se pudo enviar (HTTP ${res.status}): ${err.message || "error del servidor"}`, "err");
+          return false;
+        }
+        limpiarAvisoComposer();
+        await cargarEstado(true);
+        return true;
+      } catch (err) {
+        mostrarAvisoComposer(`Error de conexión al enviar: ${err?.message || err}`, "err");
+        return false;
+      }
+    }
+
+    async function dispararEnvio() {
+      if (sendingInFlight) return;
+      const input = $("entrada");
+      const texto = input ? input.value.trim() : "";
+      if (!texto && !pendingMedia.length) return;
+      sendingInFlight = true;
+      const btn = $("btnEnviar");
+      if (btn) btn.disabled = true;
+      try {
+        let uploaded = [];
+        if (pendingMedia.length) {
+          uploaded = await uploadPendingMedia();
+        }
+        const de = $("senderSelect") ? $("senderSelect").value : "co";
+        const ok = await enviarMensaje(salaActual, de, texto, uploaded, ttsSendOn);
+        if (ok) {
+          if (input) {
+            input.value = "";
+            input.style.height = "auto";
+          }
+          while (pendingMedia.length) {
+            const it = pendingMedia.pop();
+            if (it && it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+          }
+          renderPendingMedia();
+        }
+      } catch (err) {
+        if (err && err.status === 401) {
+          pendingSendAfterAuth = true;
+          pedirClave("Falta tu SALA_KEY_CO o no es válida (pégala y pulsa Guardar para enviar):");
+          mostrarAvisoComposer("Llave faltante o inválida (HTTP 401). Pega tu SALA_KEY_CO arriba y pulsa Guardar.", "warn");
+        } else {
+          mostrarAvisoComposer(err?.message || "No se pudo subir el archivo adjunto.", "err");
+        }
+      } finally {
+        sendingInFlight = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $("btnAttachImg").addEventListener("click", () => $("imgUploadInput").click());
+    $("imgUploadInput").addEventListener("change", async (ev) => {
+      for (const f of Array.from(ev.target.files || [])) {
+        await queueImageFile(f);
+      }
+      ev.target.value = "";
+    });
+    $("btnAttachAudio").addEventListener("click", () => $("audioUploadInput").click());
+    $("audioUploadInput").addEventListener("change", (ev) => {
+      for (const f of Array.from(ev.target.files || [])) {
+        queueAudioBlob(f, f.type || "audio/mpeg", f.name || "audio.mp3", null);
+      }
+      ev.target.value = "";
+    });
+    $("btnAttachVideo").addEventListener("click", () => $("videoUploadInput").click());
+    $("videoUploadInput").addEventListener("change", (ev) => {
+      for (const f of Array.from(ev.target.files || [])) {
+        queueVideoFile(f);
+      }
+      ev.target.value = "";
+    });
+    $("btnAttachFile").addEventListener("click", () => $("fileUploadInput").click());
+    $("fileUploadInput").addEventListener("change", (ev) => {
+      for (const f of Array.from(ev.target.files || [])) {
+        queueGeneralFile(f);
+      }
+      ev.target.value = "";
+    });
+    $("btnVideoLink").addEventListener("click", () => {
+      const bar = $("videoLinkBar");
+      bar.hidden = !bar.hidden;
+      if (!bar.hidden) $("videoLinkInput").focus();
+    });
+    $("btnVideoLinkClose").addEventListener("click", () => {
+      $("videoLinkBar").hidden = true;
+    });
+    $("btnVideoLinkGo").addEventListener("click", async () => {
+      const rawUrl = ($("videoLinkInput").value || "").trim();
+      if (!rawUrl) {
+        mostrarAvisoComposer("Pega primero un enlace HTTPS de YouTube o Facebook.", "warn");
+        return;
+      }
+      const extractAudio = Boolean($("videoLinkExtract").checked);
+      const ok = await analizarVideoEnSala({ url: rawUrl, extractAudio, btnEl: $("btnVideoLinkGo") });
       if (ok) {
-        $("entrada").value = "";
-        $("entrada").style.height = "auto";
+        $("videoLinkInput").value = "";
+        $("videoLinkBar").hidden = true;
       }
+    });
+
+    $("btnTtsMode").addEventListener("click", () => {
+      ttsSendOn = !ttsSendOn;
+      $("btnTtsMode").classList.toggle("active", ttsSendOn);
+      $("btnTtsMode").textContent = ttsSendOn ? "🗣️ Voz al enviar: ON" : "🗣️ Texto→Voz";
+    });
+
+    function syncAutoVoiceBtn() {
+      const btn = $("btnAutoVoice");
+      if (!btn) return;
+      btn.classList.toggle("active", autoVoiceOn);
+      btn.textContent = autoVoiceOn ? "🔊 Voz auto" : "🔇 Voz auto";
+    }
+    autoVoiceOn = safeGet("sala_auto_voice") === "on";
+    syncAutoVoiceBtn();
+    $("btnAutoVoice").addEventListener("click", () => {
+      autoVoiceOn = !autoVoiceOn;
+      safeSet("sala_auto_voice", autoVoiceOn ? "on" : "off");
+      syncAutoVoiceBtn();
+    });
+
+    $("btnRecordAudio").addEventListener("click", async () => {
+      const btn = $("btnRecordAudio");
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+        mostrarAvisoComposer("Este navegador/iframe bloqueó el micrófono; puedes adjuntar un archivo con 🎵 Audio.", "warn");
+        return;
+      }
+      try {
+        recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeOpts = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+        const chosenMime = mimeOpts.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || "";
+        mediaRecorder = chosenMime ? new MediaRecorder(recStream, { mimeType: chosenMime }) : new MediaRecorder(recStream);
+        recChunks = [];
+        recStartedAt = Date.now();
+        mediaRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) recChunks.push(ev.data);
+        };
+        mediaRecorder.onstop = () => {
+          if (recTimer) { clearInterval(recTimer); recTimer = null; }
+          if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null; }
+          btn.classList.remove("rec-on");
+          btn.textContent = "🎙️ Grabar voz";
+          const dur = Math.max(0.5, (Date.now() - recStartedAt) / 1000);
+          const mime = (mediaRecorder && mediaRecorder.mimeType) || chosenMime || "audio/webm";
+          const blob = new Blob(recChunks, { type: mime });
+          if (blob.size > 0) {
+            queueAudioBlob(blob, mime, `nota-voz-${Math.round(dur)}s.webm`, Math.round(dur * 10) / 10);
+          }
+        };
+        mediaRecorder.start(250);
+        btn.classList.add("rec-on");
+        btn.textContent = "⏹ Detener (0s)";
+        recTimer = setInterval(() => {
+          const sec = Math.floor((Date.now() - recStartedAt) / 1000);
+          btn.textContent = `⏹ Detener (${sec}s)`;
+          if (sec >= 120 && mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+        }, 500);
+      } catch (err) {
+        mostrarAvisoComposer("Sin permiso de micrófono: " + (err?.message || "permiso denegado"), "warn");
+      }
+    });
+
+    document.addEventListener("paste", async (ev) => {
+      const items = (ev.clipboardData && ev.clipboardData.items) ? Array.from(ev.clipboardData.items) : [];
+      const imgItems = items.filter((it) => it.kind === "file" && /^image\//i.test(it.type || ""));
+      if (!imgItems.length) return;
+      ev.preventDefault();
+      for (const it of imgItems) {
+        const f = it.getAsFile();
+        if (f) await queueImageFile(f);
+      }
+    });
+
+    function openLightbox(src) {
+      const box = $("mediaLightbox");
+      if (!box || !src) return;
+      $("lightboxImg").src = src;
+      $("lightboxDownload").href = src;
+      box.hidden = false;
+    }
+    function closeLightbox() {
+      const box = $("mediaLightbox");
+      if (!box) return;
+      box.hidden = true;
+      $("lightboxImg").src = "";
+    }
+    $("lightboxClose").addEventListener("click", closeLightbox);
+    $("mediaLightbox").addEventListener("click", (ev) => {
+      if (ev.target === $("mediaLightbox")) closeLightbox();
+    });
+
+    $("btnEnviar").addEventListener("click", () => dispararEnvio());
+    $("composer").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      dispararEnvio();
     });
 
     $("entrada").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
-        $("composer").requestSubmit();
+        dispararEnvio();
       }
     });
     $("entrada").addEventListener("input", function () {
+      limpiarAvisoComposer();
       this.style.height = "auto";
       this.style.height = Math.min(this.scrollHeight, 100) + "px";
     });
 
+    function enviarEstadoLibre(form) {
+      if (!form) return;
+      const sister = form.getAttribute("data-libre-form");
+      const input = form.querySelector("input");
+      const etiqueta = input ? input.value.trim() : "";
+      if (!etiqueta) { if (input) input.focus(); return; }
+      input.value = "";
+      const currentVid = (state.sisters[sister] && state.sisters[sister].st && state.sisters[sister].st.video) || "";
+      cambiarEstado({
+        sister,
+        modo: "libre",
+        etiqueta,
+        color: colorElegido[sister],
+        detalle: "Estado propio, puesto por ella",
+        video: currentVid,
+        announce: true
+      });
+    }
+
     document.addEventListener("click", (ev) => {
+      const btnRmPending = ev.target.closest("[data-rm-pending]");
+      if (btnRmPending) {
+        const idx = Number(btnRmPending.getAttribute("data-rm-pending"));
+        if (Number.isInteger(idx) && pendingMedia[idx]) {
+          const [removed] = pendingMedia.splice(idx, 1);
+          if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+          renderPendingMedia();
+        }
+        return;
+      }
+      const btnTts = ev.target.closest("[data-tts-text]");
+      if (btnTts) {
+        speakMessageText(btnTts.getAttribute("data-tts-sender") || "nina", btnTts.getAttribute("data-tts-text") || "");
+        return;
+      }
+      const imgZoom = ev.target.closest("[data-lightbox-src]");
+      if (imgZoom) {
+        openLightbox(imgZoom.getAttribute("data-lightbox-src"));
+        return;
+      }
+      const btnAnalyzeUrl = ev.target.closest("[data-analyze-url]");
+      if (btnAnalyzeUrl) {
+        analizarVideoEnSala({ url: btnAnalyzeUrl.getAttribute("data-analyze-url"), extractAudio: true, btnEl: btnAnalyzeUrl });
+        return;
+      }
+      const btnAnalyzeMedia = ev.target.closest("[data-analyze-media]");
+      if (btnAnalyzeMedia) {
+        analizarVideoEnSala({ mediaId: btnAnalyzeMedia.getAttribute("data-analyze-media"), extractAudio: true, btnEl: btnAnalyzeMedia });
+        return;
+      }
       const btnSala = ev.target.closest("[data-sala]");
       if (btnSala) {
         salaActual = btnSala.getAttribute("data-sala");
@@ -1198,27 +2258,31 @@
         });
         return;
       }
+      const btnLibre = ev.target.closest("[data-libre-submit]");
+      if (btnLibre) {
+        enviarEstadoLibre(btnLibre.closest("[data-libre-form]"));
+        return;
+      }
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        closeLightbox();
+      }
+      if (ev.key === "Enter") {
+        const input = ev.target.closest("[data-libre-form] input");
+        if (input) {
+          ev.preventDefault();
+          enviarEstadoLibre(input.closest("[data-libre-form]"));
+        }
+      }
     });
 
     document.addEventListener("submit", (ev) => {
       const form = ev.target.closest("[data-libre-form]");
       if (!form) return;
       ev.preventDefault();
-      const sister = form.getAttribute("data-libre-form");
-      const input = form.querySelector("input");
-      const etiqueta = input.value.trim();
-      if (!etiqueta) { input.focus(); return; }
-      input.value = "";
-      const currentVid = (state.sisters[sister] && state.sisters[sister].st && state.sisters[sister].st.video) || "";
-      cambiarEstado({
-        sister,
-        modo: "libre",
-        etiqueta,
-        color: colorElegido[sister],
-        detalle: "Estado propio, puesto por ella",
-        video: currentVid,
-        announce: true
-      });
+      enviarEstadoLibre(form);
     });
 
     /* ---------- Theme & Fireplace mode ---------- */

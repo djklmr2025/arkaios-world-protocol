@@ -12,6 +12,7 @@ The access key is printed once by `register`; only its SHA-256 is stored.
 import argparse
 import hashlib
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -31,11 +32,16 @@ from agents_autonomy import AgentsController  # noqa: E402
 from chat_system import init_db as init_chat_db  # noqa: E402
 from feedback_system import init_db as init_feedback_db  # noqa: E402
 from sala_mcp import build_openapi_spec, handle_mcp_jsonrpc  # noqa: E402
+from sala_media_intel import analyze_video_for_agents, post_intel_to_sala  # noqa: E402
 from sala_store import (  # noqa: E402
+    MEDIA_ID_RE,
     SalaStore,
     VALID_SISTERS,
     auth_is_enabled,
     authenticate_sala_bearer,
+    issue_sala_session_cookie,
+    load_sala_keys,
+    verify_sala_session_cookie,
 )
 from visitor_sessions import VisitorSessions  # noqa: E402
 
@@ -55,9 +61,12 @@ PAGES = {  # extra static files the client serves, with their content type
 ASSETS_DIR = HERE / 'client' / 'assets'
 ASSET_RE = re.compile(r'^/assets/([a-z_]{1,24})\.(png|webp|mp4)$')
 SALA_ASSET_RE = re.compile(r'^/assets/sala/(elemia|nina|chai|nora)/([a-z0-9_-]{1,40})\.(mp4|webp|png|jpg|svg)$')
+SALA_MEDIA_RE = re.compile(r'^/api/sala/media/(med_[a-f0-9]{12,32})$')
 LOOPBACK = '127.0.0.1'
 MAX_BODY = 4096
 MAX_SALA_BODY = 16384
+MAX_SALA_MSG_BODY = 1024 * 1024
+MAX_SALA_MEDIA_BODY = 36 * 1024 * 1024
 RATE_WINDOW_S = 10.0
 RATE_MAX_ACTIONS = 20
 SSE_WAIT_S = 15.0
@@ -117,7 +126,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             msg = re.sub(r'(/mcp/)[^\s?"]+', r'\1***', msg)
             sys.stderr.write('%s %s\n' % (self.log_date_time_string(), msg))
 
-        def _send_json(self, status: int, body: dict) -> None:
+        def _send_json(self, status: int, body: dict, extra_headers: list[tuple[str, str]] = None) -> None:
             data = json.dumps(body, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -126,8 +135,51 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
             self.send_header('Access-Control-Allow-Headers', '*')
+            if extra_headers:
+                for hk, hv in extra_headers:
+                    self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(data)
+
+        def _is_local_co_autoauth(self) -> bool:
+            if allow_external or os.environ.get('RENDER'):
+                return False
+            if os.environ.get('SALA_LOCAL_CO_AUTOAUTH', '0') != '1':
+                return False
+            if self.headers.get('X-Forwarded-For'):
+                return False
+            return self.client_address[0] in ('127.0.0.1', '::1')
+
+        def _get_sala_cookie_identity(self) -> str | None:
+            raw_cookie = self.headers.get('Cookie', '')
+            if not raw_cookie:
+                return None
+            try:
+                jar = SimpleCookie()
+                jar.load(raw_cookie)
+                morsel = jar.get('sala_session')
+                if morsel is None:
+                    return None
+                return verify_sala_session_cookie(morsel.value)
+            except Exception:
+                return None
+
+        def _authenticate_sala_request(self, allow_local_co: bool = True) -> tuple[str | None, str]:
+            who = authenticate_sala_bearer(self.headers.get('Authorization'))
+            if who is not None:
+                return who, 'bearer'
+            cookie_who = self._get_sala_cookie_identity()
+            if cookie_who is not None:
+                return cookie_who, 'cookie'
+            if allow_local_co and self._is_local_co_autoauth():
+                return 'co', 'local_auto'
+            return None, 'none'
+
+        def _is_https_request(self) -> bool:
+            xfp = (self.headers.get('X-Forwarded-Proto') or '').strip().lower()
+            if xfp == 'https':
+                return True
+            return bool(os.environ.get('RENDER'))
 
         def _error(self, status: int, code: str, message: str) -> None:
             self._send_json(status, {'ok': False, 'error': code, 'message': message})
@@ -172,6 +224,9 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._serve_client(HERE / 'client' / 'login.html', 'text/html; charset=utf-8')
             if url.path in PAGES:
                 return self._serve_client(*PAGES[url.path])
+            if SALA_MEDIA_RE.match(url.path):
+                m = SALA_MEDIA_RE.match(url.path)
+                return self._serve_sala_media(m.group(1))
             if SALA_ASSET_RE.match(url.path):
                 m = SALA_ASSET_RE.match(url.path)
                 return self._serve_sala_asset(m.group(1), m.group(2), m.group(3))
@@ -294,6 +349,16 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._handle_sala_read()
             if path == '/api/sala/archive':
                 return self._handle_sala_archive()
+            if path == '/api/sala/session':
+                return self._handle_sala_session_set()
+            if path == '/api/sala/session/clear':
+                return self._handle_sala_session_clear()
+            if path == '/api/sala/media':
+                return self._handle_sala_media_upload()
+            if path == '/api/sala/video-intel':
+                return self._handle_sala_video_intel()
+            if path == '/api/sala/tts':
+                return self._handle_sala_tts()
             if path == '/api/sala/private/messages':
                 return self._handle_private_post()
             if path == '/api/chat/send':
@@ -326,7 +391,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
 
         def _handle_mcp(self, parsed_url=None):
             length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 262144:
+            if not 0 < length <= MAX_SALA_MEDIA_BODY:
                 return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
             try:
                 payload = json.loads(self.rfile.read(length))
@@ -427,15 +492,216 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     'identity': 'co',
                     'is_co': True,
                     'can_archive': True,
+                    'auth_mode': 'open',
+                    'local_auto': self._is_local_co_autoauth(),
                 })
-            who = authenticate_sala_bearer(self.headers.get('Authorization'))
+            who, mode = self._authenticate_sala_request(allow_local_co=True)
             return self._send_json(HTTPStatus.OK, {
                 'ok': True,
                 'auth_enabled': True,
                 'identity': who,
                 'is_co': who == 'co',
                 'can_archive': who == 'co' or who in VALID_SISTERS,
+                'auth_mode': mode,
+                'local_auto': mode == 'local_auto',
             })
+
+        def _handle_sala_session_set(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if length > MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            raw_key = ''
+            if length > 0:
+                try:
+                    data = json.loads(self.rfile.read(length))
+                    if isinstance(data, dict):
+                        raw_key = str(data.get('key') or '').strip()
+                except (ValueError, json.JSONDecodeError) as exc:
+                    return self._error(HTTPStatus.BAD_REQUEST, 'bad_json', str(exc))
+            if not raw_key:
+                auth_h = self.headers.get('Authorization') or ''
+                if auth_h.startswith('Bearer '):
+                    raw_key = auth_h[7:].strip()
+            if not auth_is_enabled():
+                return self._send_json(HTTPStatus.OK, {'ok': True, 'auth_enabled': False, 'identity': 'co', 'is_co': True})
+            who = authenticate_sala_bearer(f'Bearer {raw_key}') if raw_key else None
+            if who is None:
+                return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+            token_val = issue_sala_session_cookie(who, ttl_seconds=31536000)
+            if self._is_https_request():
+                cookie_hdr = f'sala_session={token_val}; Max-Age=31536000; Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
+            else:
+                cookie_hdr = f'sala_session={token_val}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax'
+            return self._send_json(
+                HTTPStatus.OK,
+                {'ok': True, 'auth_enabled': True, 'identity': who, 'is_co': who == 'co', 'cookie_set': True},
+                extra_headers=[('Set-Cookie', cookie_hdr)],
+            )
+
+        def _handle_sala_session_clear(self):
+            if self._is_https_request():
+                cookie_hdr = 'sala_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
+            else:
+                cookie_hdr = 'sala_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax'
+            return self._send_json(HTTPStatus.OK, {'ok': True, 'cleared': True}, extra_headers=[('Set-Cookie', cookie_hdr)])
+
+        def _handle_sala_media_upload(self):
+            actor = 'co'
+            if auth_is_enabled():
+                who, _ = self._authenticate_sala_request(allow_local_co=True)
+                if who is None:
+                    return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key or session required')
+                actor = who
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_MEDIA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'media payload too large')
+            ct = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            try:
+                if ct == 'application/json' or not ct:
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict):
+                        raise ValueError('JSON object required')
+                    res = active_sala_store.save_media(
+                        data_base64=str(data.get('data_base64') or data.get('data') or ''),
+                        mime=str(data.get('mime') or ''),
+                        uploaded_by=actor,
+                        filename=data.get('filename') or data.get('name'),
+                        kind=data.get('kind'),
+                        duration_s=data.get('duration_s'),
+                    )
+                else:
+                    raw_bytes = self.rfile.read(length)
+                    raw_fn = unquote(self.headers.get('X-Filename') or '').strip()
+                    kind_hdr = (self.headers.get('X-Kind') or '').strip() or None
+                    dur_hdr = self.headers.get('X-Duration')
+                    dur_val = float(dur_hdr) if dur_hdr else None
+                    res = active_sala_store.save_media(
+                        mime=ct,
+                        uploaded_by=actor,
+                        filename=raw_fn or None,
+                        kind=kind_hdr,
+                        duration_s=dur_val,
+                        raw_bytes=raw_bytes,
+                    )
+                return self._send_json(HTTPStatus.CREATED, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_media', str(exc))
+
+        def _handle_sala_video_intel(self):
+            actor = 'co'
+            if auth_is_enabled():
+                who, _ = self._authenticate_sala_request(allow_local_co=True)
+                if who is None:
+                    return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key or session required')
+                actor = who
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                intel = analyze_video_for_agents(
+                    active_sala_store,
+                    actor=actor,
+                    url=data.get('url'),
+                    media_id=data.get('media_id'),
+                    extract_audio=bool(data.get('extract_audio', True)),
+                    keep_video=bool(data.get('keep_video', False)),
+                    transcribe=bool(data.get('transcribe', True)),
+                )
+                post_sala = str(data.get('post_to_sala') or '').strip().lower()
+                if post_sala:
+                    msg_res = post_intel_to_sala(
+                        active_sala_store,
+                        intel,
+                        sala=post_sala,
+                        actor=actor,
+                        texto=str(data.get('texto') or ''),
+                    )
+                    intel['posted_message'] = msg_res.get('message')
+                return self._send_json(HTTPStatus.OK, intel)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_video_intel', str(exc))
+
+        def _serve_sala_media(self, media_id: str):
+            found = active_sala_store.get_media(media_id)
+            if found is None:
+                return self._error(HTTPStatus.NOT_FOUND, 'not_found', 'no such media')
+            data, mime, filename = found
+            total = len(data)
+            safe_dl_name = re.sub(r'[^\w.\- ]+', '_', str(filename or media_id)).strip() or media_id
+            is_inline_media = str(mime).startswith(('image/', 'audio/', 'video/'))
+            range_hdr = self.headers.get('Range')
+            if range_hdr and range_hdr.startswith('bytes='):
+                try:
+                    spec = range_hdr[6:].split(',', 1)[0].strip()
+                    start_s, end_s = spec.split('-', 1)
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else total - 1
+                    if start < 0 or end >= total or start > end:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header('Content-Range', f'bytes */{total}')
+                        self.end_headers()
+                        return
+                    chunk = data[start:end + 1]
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header('Content-Type', mime)
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{total}')
+                    self.send_header('Content-Length', str(len(chunk)))
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_header('Cache-Control', 'public, max-age=31536000, immutable')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    if not is_inline_media:
+                        self.send_header('Content-Disposition', f'attachment; filename="{safe_dl_name}"')
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+                except Exception:
+                    pass
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(total))
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Cache-Control', 'public, max-age=31536000, immutable')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            if not is_inline_media:
+                self.send_header('Content-Disposition', f'attachment; filename="{safe_dl_name}"')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _handle_sala_tts(self):
+            actor = 'nina'
+            if auth_is_enabled():
+                who, _ = self._authenticate_sala_request(allow_local_co=True)
+                if who is None:
+                    return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key or session required')
+                actor = who
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                texto = str(data.get('texto') or '').strip()
+                if not texto:
+                    raise ValueError('texto is required')
+                voice_for = str(data.get('voice_for') or data.get('sister') or actor).strip().lower()
+                media = active_sala_store.synthesize_tts(texto, voice_for)
+                if media is None:
+                    return self._send_json(HTTPStatus.OK, {
+                        'ok': False,
+                        'fallback': 'browser_tts',
+                        'voice_for': voice_for,
+                        'message': 'TTS neuronal no disponible en servidor; usar voz integrada del navegador.',
+                    })
+                return self._send_json(HTTPStatus.CREATED, {'ok': True, 'media': media, 'voice_for': voice_for})
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_tts', str(exc))
 
         def _handle_sala_archive(self):
             length = int(self.headers.get('Content-Length') or 0)
@@ -447,7 +713,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     raise ValueError('JSON object required')
                 actor = 'co'
                 if auth_is_enabled():
-                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
                     if who is None:
                         return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                     if who != 'co':
@@ -471,7 +737,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
 
         def _handle_sala_archives_get(self, query):
             if auth_is_enabled():
-                who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                who, _ = self._authenticate_sala_request(allow_local_co=True)
                 if who is None:
                     return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                 if who != 'co' and who not in VALID_SISTERS:
@@ -505,7 +771,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     raise ValueError('JSON object required')
                 reader = str(data.get('reader') or '').strip().lower()
                 if auth_is_enabled():
-                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
                     if who is None:
                         return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                     if who not in VALID_SISTERS:
@@ -531,7 +797,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     raise ValueError('JSON object required')
                 sister = str(data.get('sister') or '').strip().lower()
                 if auth_is_enabled():
-                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
                     if who is None:
                         return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                     if who != 'co' and who != sister:
@@ -560,7 +826,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     raise ValueError('JSON object required')
                 sister = str(data.get('sister') or '').strip().lower()
                 if auth_is_enabled():
-                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
                     if who is None:
                         return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                     if who != 'co' and who != sister:
@@ -580,7 +846,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
 
         def _handle_sala_message(self):
             length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_SALA_BODY:
+            if not 0 < length <= MAX_SALA_MSG_BODY:
                 return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
             try:
                 data = json.loads(self.rfile.read(length))
@@ -588,7 +854,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     raise ValueError('JSON object required')
                 sender = str(data.get('de') or '').strip().lower()
                 if auth_is_enabled():
-                    who = authenticate_sala_bearer(self.headers.get('Authorization'))
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
                     if who is None:
                         return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
                     if sender and sender != who:
@@ -599,6 +865,13 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     de=sender or 'co',
                     texto=str(data.get('texto') or ''),
                     nombre=data.get('nombre'),
+                    attachments=data.get('attachments'),
+                    image_url=data.get('image_url'),
+                    audio_url=data.get('audio_url'),
+                    video_url=data.get('video_url'),
+                    file_url=data.get('file_url'),
+                    generate_audio=bool(data.get('generate_audio', False)),
+                    auto_detect_links=bool(data.get('auto_detect_links', True)),
                 )
                 return self._send_json(HTTPStatus.CREATED, res)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -685,6 +958,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                        "frame-ancestors 'none'")
             elif path.name == 'sala.html':
                 csp = ("default-src 'self'; img-src 'self' data: https:; media-src 'self' blob: https:; "
+                       "frame-src https://www.youtube-nocookie.com https://www.youtube.com https://www.facebook.com https://web.facebook.com; "
                        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                        "font-src 'self' https://fonts.gstatic.com; "
                        "script-src 'self' 'unsafe-inline'; "
