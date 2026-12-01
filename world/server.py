@@ -37,6 +37,7 @@ from sala_store import (  # noqa: E402
     MEDIA_ID_RE,
     SalaStore,
     VALID_SISTERS,
+    _normalize_voice_profile,
     auth_is_enabled,
     authenticate_sala_bearer,
     issue_sala_session_cookie,
@@ -691,15 +692,27 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 if not texto:
                     raise ValueError('texto is required')
                 voice_for = str(data.get('voice_for') or data.get('sister') or actor).strip().lower()
-                media = active_sala_store.synthesize_tts(texto, voice_for)
+                voice_override = data.get('voice') if isinstance(data.get('voice'), dict) else None
+                profile = _normalize_voice_profile(
+                    voice_override,
+                    voice_for,
+                    existing=active_sala_store.get_voice_profile(voice_for),
+                )
+                media = active_sala_store.synthesize_tts(texto, voice_for, voice_override=voice_override)
                 if media is None:
                     return self._send_json(HTTPStatus.OK, {
                         'ok': False,
                         'fallback': 'browser_tts',
                         'voice_for': voice_for,
+                        'voice_profile': profile,
                         'message': 'TTS neuronal no disponible en servidor; usar voz integrada del navegador.',
                     })
-                return self._send_json(HTTPStatus.CREATED, {'ok': True, 'media': media, 'voice_for': voice_for})
+                return self._send_json(HTTPStatus.CREATED, {
+                    'ok': True,
+                    'media': media,
+                    'voice_for': voice_for,
+                    'voice_profile': profile,
+                })
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_tts', str(exc))
 
@@ -811,6 +824,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     color=data.get('color'),
                     emotions=data.get('emotions'),
                     remove_emotions=data.get('remove_emotions'),
+                    voice=data.get('voice'),
                 )
                 return self._send_json(HTTPStatus.OK, res)
             except (ValueError, json.JSONDecodeError) as exc:

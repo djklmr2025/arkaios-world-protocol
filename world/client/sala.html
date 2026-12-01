@@ -810,6 +810,89 @@
       margin-left: auto;
     }
 
+    .voice-tuner {
+      margin: 0 14px 16px;
+      border: 1px solid var(--borde);
+      border-radius: 12px;
+      background: var(--panel);
+      padding: 8px 10px;
+      font-size: .76rem;
+    }
+    .voice-tuner summary {
+      cursor: pointer;
+      font-weight: 700;
+      color: var(--texto);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .voice-tuner summary::-webkit-details-marker { display: none; }
+    .voice-tuner-badge {
+      font-size: .68rem;
+      font-weight: 600;
+      opacity: .78;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--borde);
+    }
+    .voice-tuner-body {
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px dashed var(--borde);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .voice-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .voice-field label {
+      font-size: .69rem;
+      font-weight: 700;
+      color: var(--texto-suave);
+    }
+    .voice-field select, .voice-field input[type="text"] {
+      width: 100%;
+      font-size: .77rem;
+      color: var(--texto);
+      background: var(--panel-2);
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      padding: 6px 8px;
+      outline: none;
+    }
+    .voice-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .voice-field input[type="number"] {
+      width: 100%;
+      font-size: .77rem;
+      color: var(--texto);
+      background: var(--panel-2);
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      padding: 5px 8px;
+      outline: none;
+    }
+    .voice-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .voice-status {
+      font-size: .7rem;
+      color: var(--texto-suave);
+      flex-basis: 100%;
+    }
+
     /* Keep 3 columns side-by-side even in narrower desktop/split windows! */
     @media (max-width: 1120px) {
       .app { grid-template-columns: 195px minmax(0, 1fr) 265px; }
@@ -1026,30 +1109,98 @@
     let autoVoiceOn = false;
     let ttsSendOn = false;
     let authModeFromServer = "none";
+    const GEMINI_VOICE_FALLBACKS = [
+      "Aoede", "Kore", "Leda", "Zephyr", "Callirrhoe", "Autonoe",
+      "Despina", "Erinome", "Laomedeia", "Vindemiatrix", "Sulafat",
+      "Puck", "Charon", "Fenrir", "Orus", "Enceladus", "Umbriel", "Algenib"
+    ];
     const SISTER_TTS_PROFILES = {
-      nina:   { pitch: 1.15, rate: 1.03 },
-      elemia: { pitch: 1.00, rate: 0.98 },
-      chai:   { pitch: 1.10, rate: 1.06 },
-      nora:   { pitch: 1.18, rate: 1.00 },
-      co:     { pitch: 0.90, rate: 1.00 }
+      nina:   { provider: "auto", gemini_voice: "Kore",   lang: "es-MX", pitch: 1.12, rate: 1.02, browser_voice_hint: "dalia",  style_prompt: "Voz cálida, clara y acogedora de anfitriona en español mexicano natural." },
+      elemia: { provider: "auto", gemini_voice: "Aoede",  lang: "es-ES", pitch: 0.98, rate: 0.96, browser_voice_hint: "elvira", style_prompt: "Voz serena, arquitecta y cálida de hermana mayor, pausada y expresiva." },
+      chai:   { provider: "auto", gemini_voice: "Leda",   lang: "es-CO", pitch: 1.16, rate: 1.06, browser_voice_hint: "salome", style_prompt: "Voz dulce, ágil, tierna y juguetona de hermana creativa en español latinoamericano." },
+      nora:   { provider: "auto", gemini_voice: "Zephyr", lang: "es-AR", pitch: 1.18, rate: 1.00, browser_voice_hint: "elena",  style_prompt: "Voz brillante, amable y cercana de hermana menor en español latinoamericano." },
+      co:     { provider: "auto", gemini_voice: "Orus",   lang: "es-MX", pitch: 0.90, rate: 1.00, browser_voice_hint: "jorge",  style_prompt: "Voz firme, tranquila y cordial en español mexicano." }
     };
+    let activeTtsAudio = null;
 
-    function speakMessageText(senderId, text) {
+    function getSisterVoiceProfile(senderId, voiceOverride = null) {
+      const base = SISTER_TTS_PROFILES[senderId] || SISTER_TTS_PROFILES.nina;
+      const stored = (state.sisters && state.sisters[senderId] && state.sisters[senderId].voice) || {};
+      return { ...base, ...stored, ...(voiceOverride || {}) };
+    }
+
+    function stopActiveTts() {
+      if (activeTtsAudio) {
+        try { activeTtsAudio.pause(); activeTtsAudio.currentTime = 0; } catch (_) {}
+        activeTtsAudio = null;
+      }
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
+    }
+
+    function speakMessageText(senderId, text, voiceOverride = null) {
       const clean = String(text || "").trim();
       if (!clean || !("speechSynthesis" in window)) return;
       try {
         window.speechSynthesis.cancel();
+        const prof = getSisterVoiceProfile(senderId, voiceOverride);
         const utter = new SpeechSynthesisUtterance(clean);
-        utter.lang = "es-MX";
-        const prof = SISTER_TTS_PROFILES[senderId] || SISTER_TTS_PROFILES.nina;
-        utter.pitch = prof.pitch;
-        utter.rate = prof.rate;
+        utter.lang = prof.lang || "es-MX";
+        utter.pitch = Number(prof.pitch) || 1.0;
+        utter.rate = Number(prof.rate) || 1.0;
         const voices = window.speechSynthesis.getVoices() || [];
+        const hint = String(prof.browser_voice_hint || "").trim().toLowerCase();
+        const hintedVoice = hint
+          ? voices.find((v) => /^es/i.test(v.lang) && v.name.toLowerCase().includes(hint))
+          : null;
         const esFemale = voices.find((v) => /^es/i.test(v.lang) && /(dalia|elvira|salome|elena|helena|sabina|paulina|monica|laura|paloma|female)/i.test(v.name));
-        const esAny = esFemale || voices.find((v) => /^es[-_]?MX/i.test(v.lang)) || voices.find((v) => /^es/i.test(v.lang));
+        const esAny = hintedVoice || esFemale || voices.find((v) => /^es[-_]?MX/i.test(v.lang)) || voices.find((v) => /^es/i.test(v.lang));
         if (esAny) utter.voice = esAny;
         window.speechSynthesis.speak(utter);
       } catch (_) {}
+    }
+
+    async function playSisterVoice(senderId, text, voiceOverride = null, btnEl = null) {
+      const clean = String(text || "").trim();
+      if (!clean) return;
+      stopActiveTts();
+      const prof = getSisterVoiceProfile(senderId, voiceOverride);
+      if (prof.provider === "browser") {
+        speakMessageText(senderId, clean, prof);
+        return;
+      }
+      const prevLabel = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ Voz…";
+      }
+      try {
+        const res = await fetch("/api/sala/tts", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify({
+            texto: clean,
+            voice_for: senderId,
+            ...(voiceOverride ? { voice: voiceOverride } : {})
+          })
+        });
+        const data = res.ok ? await res.json().catch(() => ({})) : {};
+        const mediaUrl = data && data.ok && data.media ? safeMediaSrc(data.media.url) : "";
+        if (mediaUrl) {
+          activeTtsAudio = new Audio(mediaUrl);
+          activeTtsAudio.play().catch(() => speakMessageText(senderId, clean, prof));
+          return;
+        }
+      } catch (_) {
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = prevLabel;
+        }
+      }
+      speakMessageText(senderId, clean, prof);
     }
 
     function safeMediaSrc(url) {
@@ -1263,9 +1414,13 @@
 
     function pintarStage(force) {
       const targetId = salaActual === "grupal" ? focoHermana : SALAS[salaActual].duena;
+      const openVoicePanel = document.querySelector(`[data-voice-panel="${targetId}"]`);
+      if (!force && openVoicePanel && openVoicePanel.open) {
+        return;
+      }
       const sig = salaActual + "|" + targetId + "|" + JSON.stringify(ORDEN.map((id) => {
         const h = state.sisters[id];
-        return h ? [h.st.modo, h.st.etiqueta, h.st.color, h.st.video, h.detalle, colorElegido[id]] : null;
+        return h ? [h.st.modo, h.st.etiqueta, h.st.color, h.st.video, h.detalle, h.voice, colorElegido[id]] : null;
       }));
       if (sig === lastStageSignature && !force) return;
       lastStageSignature = sig;
@@ -1330,6 +1485,42 @@
         `</form>` +
         `</div>`;
 
+      const vcfg = getSisterVoiceProfile(targetId);
+      const gemCatalog = (state.voice_catalog && Array.isArray(state.voice_catalog.gemini_voices) && state.voice_catalog.gemini_voices.length)
+        ? state.voice_catalog.gemini_voices
+        : GEMINI_VOICE_FALLBACKS;
+      const provOpts = [
+        { val: "auto", label: "Auto (Gemini → Edge → Navegador)" },
+        { val: "gemini", label: "Gemini TTS API" },
+        { val: "edge", label: "Edge Neural" },
+        { val: "browser", label: "Voz del navegador" }
+      ];
+      html += `<details class="voice-tuner" data-voice-panel="${targetId}">` +
+        `<summary><span>🎙️ Voz propia · ${esc(h.nombre)}</span><span class="voice-tuner-badge">${esc(vcfg.gemini_voice || "Auto")}</span></summary>` +
+        `<div class="voice-tuner-body">` +
+          `<div class="voice-row">` +
+            `<div class="voice-field"><label>Motor</label><select data-voice-field="provider">` +
+              provOpts.map((o) => `<option value="${esc(o.val)}"${vcfg.provider === o.val ? " selected" : ""}>${esc(o.label)}</option>`).join("") +
+            `</select></div>` +
+            `<div class="voice-field"><label>Voz Gemini</label><select data-voice-field="gemini_voice">` +
+              gemCatalog.map((gv) => `<option value="${esc(gv)}"${vcfg.gemini_voice === gv ? " selected" : ""}>${esc(gv)}</option>`).join("") +
+            `</select></div>` +
+          `</div>` +
+          `<div class="voice-field"><label>Estilo / timbre propio (para Gemini TTS)</label>` +
+            `<input type="text" maxlength="240" data-voice-field="style_prompt" value="${esc(vcfg.style_prompt || "")}" placeholder="Ej. Voz cálida, dulce y pausada…" />` +
+          `</div>` +
+          `<div class="voice-row">` +
+            `<div class="voice-field"><label>Tono (0.6 - 1.6)</label><input type="number" min="0.5" max="1.8" step="0.02" data-voice-field="pitch" value="${esc(vcfg.pitch)}" /></div>` +
+            `<div class="voice-field"><label>Velocidad (0.6 - 1.6)</label><input type="number" min="0.6" max="1.6" step="0.02" data-voice-field="rate" value="${esc(vcfg.rate)}" /></div>` +
+          `</div>` +
+          `<div class="voice-actions">` +
+            `<button type="button" class="tool-btn" data-voice-test="${targetId}">🔊 Probar voz</button>` +
+            `<button type="button" class="btn-libre" data-voice-save="${targetId}">💾 Guardar voz</button>` +
+            `<span class="voice-status" data-voice-status="${targetId}"></span>` +
+          `</div>` +
+        `</div>` +
+      `</details>`;
+
       $("stagePanel").innerHTML = html;
     }
 
@@ -1381,7 +1572,7 @@
           if (audioAtt) {
             try { new Audio(safeMediaSrc(audioAtt.url)).play().catch(() => {}); } catch (_) {}
           } else if (newest.texto) {
-            speakMessageText(newest.de, newest.texto);
+            playSisterVoice(newest.de, newest.texto);
           }
         }
       } catch (err) {
@@ -2193,6 +2384,55 @@
       });
     }
 
+    function readVoiceForm(sisterId) {
+      const panel = document.querySelector(`[data-voice-panel="${sisterId}"]`);
+      if (!panel) return null;
+      const getVal = (field) => {
+        const el = panel.querySelector(`[data-voice-field="${field}"]`);
+        return el ? el.value : "";
+      };
+      return {
+        provider: getVal("provider") || "auto",
+        gemini_voice: getVal("gemini_voice") || "Kore",
+        style_prompt: getVal("style_prompt").trim(),
+        pitch: Number(getVal("pitch")) || 1.0,
+        rate: Number(getVal("rate")) || 1.0
+      };
+    }
+
+    async function saveVoiceProfile(sisterId, btnEl) {
+      const voice = readVoiceForm(sisterId);
+      const statusEl = document.querySelector(`[data-voice-status="${sisterId}"]`);
+      if (!voice) return;
+      if (btnEl) btnEl.disabled = true;
+      if (statusEl) statusEl.textContent = "Guardando voz…";
+      try {
+        const res = await fetch("/api/sala/profile", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify({ sister: sisterId, voice })
+        });
+        if (res.status === 401) {
+          pedirClave("Falta tu clave (SALA_KEY_*) o no es válida para guardar voz:");
+          if (statusEl) statusEl.textContent = "Necesitas clave válida (HTTP 401).";
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          if (statusEl) statusEl.textContent = data.message || `Error HTTP ${res.status}`;
+          return;
+        }
+        if (statusEl) statusEl.textContent = "✓ Voz propia guardada.";
+        lastStageSignature = "";
+        await cargarEstado(false);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = "Error de red al guardar voz.";
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
+    }
+
     document.addEventListener("click", (ev) => {
       const btnRmPending = ev.target.closest("[data-rm-pending]");
       if (btnRmPending) {
@@ -2204,9 +2444,24 @@
         }
         return;
       }
+      const btnVoiceTest = ev.target.closest("[data-voice-test]");
+      if (btnVoiceTest) {
+        const sid = btnVoiceTest.getAttribute("data-voice-test");
+        const h = state.sisters[sid];
+        const cfg = readVoiceForm(sid);
+        const sample = `Hola, soy ${h ? h.nombre : sid}. Así suena mi voz propia en la Sala de las Hermanas.`;
+        playSisterVoice(sid, sample, cfg, btnVoiceTest);
+        return;
+      }
+      const btnVoiceSave = ev.target.closest("[data-voice-save]");
+      if (btnVoiceSave) {
+        const sid = btnVoiceSave.getAttribute("data-voice-save");
+        saveVoiceProfile(sid, btnVoiceSave);
+        return;
+      }
       const btnTts = ev.target.closest("[data-tts-text]");
       if (btnTts) {
-        speakMessageText(btnTts.getAttribute("data-tts-sender") || "nina", btnTts.getAttribute("data-tts-text") || "");
+        playSisterVoice(btnTts.getAttribute("data-tts-sender") || "nina", btnTts.getAttribute("data-tts-text") || "", null, btnTts);
         return;
       }
       const imgZoom = ev.target.closest("[data-lightbox-src]");

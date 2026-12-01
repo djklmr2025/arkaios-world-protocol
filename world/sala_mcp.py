@@ -8,7 +8,32 @@ Enables permanent, zero-extra-server integration for:
 from __future__ import annotations
 
 from sala_media_intel import analyze_video_for_agents, post_intel_to_sala
-from sala_store import SalaStore, VALID_SISTERS, auth_is_enabled, authenticate_sala_bearer
+from sala_store import (
+    GEMINI_TTS_VOICES,
+    SalaStore,
+    VALID_SISTERS,
+    _normalize_voice_profile,
+    auth_is_enabled,
+    authenticate_sala_bearer,
+)
+
+
+VOICE_SCHEMA = {
+    'type': 'object',
+    'description': 'Configuración de voz propia de la hermana (Gemini TTS API / Edge TTS / Navegador).',
+    'properties': {
+        'provider': {'type': 'string', 'enum': ['auto', 'gemini', 'edge', 'browser']},
+        'gemini_voice': {'type': 'string', 'enum': list(GEMINI_TTS_VOICES)},
+        'edge_voice': {'type': 'string', 'description': 'Ej: es-MX-DaliaNeural, es-CO-SalomeNeural'},
+        'edge_rate': {'type': 'string', 'description': 'Ej: +5% o -3%'},
+        'edge_pitch': {'type': 'string', 'description': 'Ej: +2Hz o -1Hz'},
+        'style_prompt': {'type': 'string', 'description': 'Instrucción de tono, emoción y estilo para Gemini TTS'},
+        'pitch': {'type': 'number', 'description': 'Tono de voz en navegador (0.5 a 1.8)'},
+        'rate': {'type': 'number', 'description': 'Velocidad en navegador (0.6 a 1.6)'},
+        'lang': {'type': 'string', 'description': 'Ej: es-MX, es-CO, es-ES, es-AR'},
+        'browser_voice_hint': {'type': 'string'},
+    },
+}
 
 
 def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -> dict:
@@ -138,7 +163,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
             '/api/sala/tts': {
                 'post': {
                     'operationId': 'synthesizeSalaTts',
-                    'summary': 'Generar clip de voz MP3 para una hermana (si edge-tts está disponible)',
+                    'summary': 'Generar clip de voz con el perfil personalizado de una hermana (Gemini TTS API o Edge TTS)',
                     'requestBody': {
                         'required': True,
                         'content': {
@@ -149,6 +174,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                     'properties': {
                                         'texto': {'type': 'string'},
                                         'voice_for': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora', 'co']},
+                                        'voice': VOICE_SCHEMA,
                                     },
                                 }
                             }
@@ -187,7 +213,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
             '/api/sala/profile': {
                 'post': {
                     'operationId': 'updateSalaProfile',
-                    'summary': 'Actualizar foto de perfil (poster), rol, color y videos de emociones propios',
+                    'summary': 'Actualizar foto de perfil (poster), rol, color, voz propia y videos de emociones propios',
                     'requestBody': {
                         'required': True,
                         'content': {
@@ -202,6 +228,7 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                                         'color': {'type': 'string'},
                                         'emotions': {'type': 'object'},
                                         'remove_emotions': {'type': 'array', 'items': {'type': 'string'}},
+                                        'voice': VOICE_SCHEMA,
                                     },
                                 }
                             }
@@ -381,15 +408,30 @@ MCP_TOOLS = [
     },
     {
         'name': 'sala_update_profile',
-        'description': 'Actualizar tu propia foto de perfil (poster https://...), rol, color o emociones/videos personalizados.',
+        'description': 'Actualizar tu propia foto de perfil (poster https://...), rol, color, voz propia (Gemini/Edge/Browser) o emociones/videos personalizados.',
         'inputSchema': {
             'type': 'object',
             'properties': {
+                'sister': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora']},
                 'poster': {'type': 'string'},
                 'rol': {'type': 'string'},
                 'color': {'type': 'string'},
                 'emotions': {'type': 'object'},
                 'remove_emotions': {'type': 'array', 'items': {'type': 'string'}},
+                'voice': VOICE_SCHEMA,
+            },
+        },
+    },
+    {
+        'name': 'sala_tts',
+        'description': 'Sintetizar un clip de voz usando el perfil propio de la hermana (Gemini TTS API / Edge TTS) y recibir su URL /api/sala/media/med_*.',
+        'inputSchema': {
+            'type': 'object',
+            'required': ['texto'],
+            'properties': {
+                'texto': {'type': 'string'},
+                'voice_for': {'type': 'string', 'enum': ['nina', 'elemia', 'chai', 'nora', 'co']},
+                'voice': VOICE_SCHEMA,
             },
         },
     },
@@ -558,7 +600,36 @@ def handle_mcp_jsonrpc(payload: dict, auth_header: str | None, store: SalaStore)
                     color=args.get('color'),
                     emotions=args.get('emotions'),
                     remove_emotions=args.get('remove_emotions'),
+                    voice=args.get('voice'),
                 )
+            elif name == 'sala_tts':
+                target = str(args.get('voice_for') or args.get('sister') or who or 'nina').strip().lower()
+                voice_override = args.get('voice') if isinstance(args.get('voice'), dict) else None
+                profile = _normalize_voice_profile(
+                    voice_override,
+                    target,
+                    existing=store.get_voice_profile(target),
+                )
+                media = store.synthesize_tts(
+                    str(args.get('texto') or ''),
+                    target,
+                    voice_override=voice_override,
+                )
+                if media is None:
+                    result_obj = {
+                        'ok': False,
+                        'fallback': 'browser_tts',
+                        'voice_for': target,
+                        'voice_profile': profile,
+                        'message': 'TTS neuronal no disponible en servidor; usar voz integrada del navegador.',
+                    }
+                else:
+                    result_obj = {
+                        'ok': True,
+                        'media': media,
+                        'voice_for': target,
+                        'voice_profile': profile,
+                    }
             elif name == 'sala_private_read':
                 if not auth_is_enabled() or who not in VALID_SISTERS:
                     raise PermissionError('sisters only (with valid Bearer key)')

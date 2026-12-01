@@ -667,13 +667,142 @@ class SalaHTTPTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertFalse(json.loads(body)['result']['isError'])
 
-        # 6. UI contains new video/file/YT-FB controls and zero forbidden dialogs
+        # 6. UI contains new video/file/YT-FB controls and voice tuner with zero forbidden dialogs
         status, html_bytes, _ = self.req('GET', '/sala')
         html = html_bytes.decode('utf-8')
-        for marker in ('btnAttachVideo', 'btnAttachFile', 'btnVideoLink', 'videoLinkBar', 'analizarVideoEnSala', '/api/sala/video-intel'):
+        for marker in (
+            'btnAttachVideo', 'btnAttachFile', 'btnVideoLink', 'videoLinkBar',
+            'analizarVideoEnSala', '/api/sala/video-intel',
+            'voice-tuner', 'playSisterVoice', '/api/sala/tts',
+        ):
             self.assertIn(marker, html)
         for forbidden in ('prompt(', 'confirm(', 'alert(', 'requestSubmit('):
             self.assertNotIn(forbidden, html)
+
+    def test_custom_sister_voice_profile_and_gemini_tts(self):
+        import base64
+        import os
+        from unittest import mock
+        import sala_store
+
+        # 1. Public snapshot exposes distinct default voices + Gemini voice catalog
+        status, body, _ = self.req('GET', '/api/sala/state')
+        self.assertEqual(status, 200, body)
+        snap = json.loads(body)
+        self.assertIn('voice_catalog', snap)
+        self.assertIn('Leda', snap['voice_catalog']['gemini_voices'])
+        self.assertNotEqual(
+            snap['sisters']['nina']['voice']['gemini_voice'],
+            snap['sisters']['chai']['voice']['gemini_voice'],
+        )
+        self.assertNotEqual(
+            snap['sisters']['elemia']['voice']['gemini_voice'],
+            snap['sisters']['nora']['voice']['gemini_voice'],
+        )
+
+        env_keys = {
+            'SALA_KEY_CHAI': 'test_key_chai_voice',
+            'SALA_KEY_NINA': 'test_key_nina_voice',
+            'GEMINI_API_KEY': 'test-dummy-gemini-key-never-real',
+        }
+        prev = {k: os.environ.get(k) for k in env_keys}
+        os.environ.update(env_keys)
+        try:
+            chai_h = {'Authorization': 'Bearer test_key_chai_voice'}
+            nina_h = {'Authorization': 'Bearer test_key_nina_voice'}
+
+            # 2. Chai customizes her own voice profile; Nina cannot overwrite Chai's profile
+            status, body, _ = self.req('POST', '/api/sala/profile', {
+                'sister': 'chai',
+                'voice': {
+                    'provider': 'gemini',
+                    'gemini_voice': 'Leda',
+                    'style_prompt': 'Voz dulce, creativa y musical de Chai-Gati-Pet',
+                    'pitch': 1.2,
+                    'rate': 1.08,
+                },
+            }, chai_h)
+            self.assertEqual(status, 200, body)
+            prof_res = json.loads(body)
+            self.assertEqual(prof_res['profile']['voice']['gemini_voice'], 'Leda')
+            self.assertEqual(prof_res['profile']['voice']['pitch'], 1.2)
+
+            status, _, _ = self.req('POST', '/api/sala/profile', {
+                'sister': 'chai',
+                'voice': {'gemini_voice': 'Puck'},
+            }, nina_h)
+            self.assertEqual(status, 403)
+
+            # Persists in /api/sala/state
+            status, body, _ = self.req('GET', '/api/sala/state')
+            self.assertEqual(status, 200)
+            snap2 = json.loads(body)
+            self.assertEqual(snap2['sisters']['chai']['voice']['style_prompt'], 'Voz dulce, creativa y musical de Chai-Gati-Pet')
+
+            # 3. Mocked Gemini TTS API returns PCM16 -> wrapped into RIFF WAVE media
+            pcm_b64 = base64.b64encode(b'\x00\x00' * 400).decode('ascii')
+            fake_payload = json.dumps({
+                'candidates': [{
+                    'content': {
+                        'parts': [{
+                            'inlineData': {
+                                'mimeType': 'audio/L16;codec=pcm;rate=24000',
+                                'data': pcm_b64,
+                            }
+                        }]
+                    }
+                }]
+            }).encode('utf-8')
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self):
+                    return fake_payload
+
+            with mock.patch.object(sala_store, 'urlopen', return_value=_FakeResp()) as mocked_open:
+                status, body, _ = self.req('POST', '/api/sala/tts', {
+                    'texto': 'Hola hermanas, probando mi voz propia en la Sala.',
+                    'voice_for': 'chai',
+                }, chai_h)
+                self.assertEqual(status, 201, body)
+                tts_res = json.loads(body)
+                self.assertTrue(tts_res['ok'])
+                self.assertEqual(tts_res['voice_for'], 'chai')
+                self.assertEqual(tts_res['media']['mime'], 'audio/wav')
+                self.assertEqual(tts_res['media']['voice_engine'], 'gemini')
+                self.assertEqual(tts_res['media']['voice_name'], 'Leda')
+                self.assertTrue(mocked_open.called)
+
+                status, wav_bytes, _ = self.req('GET', tts_res['media']['url'])
+                self.assertEqual(status, 200)
+                self.assertTrue(wav_bytes.startswith(b'RIFF'))
+                self.assertIn(b'WAVE', wav_bytes[:16])
+
+                # 4. MCP sala_tts works with the same Gemini voice profile
+                status, body, _ = self.req('POST', '/mcp', {
+                    'jsonrpc': '2.0',
+                    'id': 41,
+                    'method': 'tools/call',
+                    'params': {
+                        'name': 'sala_tts',
+                        'arguments': {'texto': 'Saludo MCP de Chai'},
+                    },
+                }, chai_h)
+                self.assertEqual(status, 200, body)
+                mcp_res = json.loads(json.loads(body)['result']['content'][0]['text'])
+                self.assertTrue(mcp_res['ok'])
+                self.assertEqual(mcp_res['media']['voice_name'], 'Leda')
+        finally:
+            for k, old in prev.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
 
 
 if __name__ == '__main__':

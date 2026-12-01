@@ -23,6 +23,7 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
@@ -31,7 +32,10 @@ import re
 import sys
 import threading
 import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 import uuid
+import wave
 
 from sala_drive_ssass import DriveSSASSClient
 from sala_media_intel import detect_video_links, parse_video_url
@@ -138,6 +142,226 @@ SISTER_TTS_VOICES = {
     'nora': 'es-AR-ElenaNeural',
     'co': 'es-MX-JorgeNeural',
 }
+
+VOICE_PROVIDERS = frozenset({'auto', 'gemini', 'edge', 'browser'})
+GEMINI_TTS_VOICES = (
+    'Aoede', 'Kore', 'Leda', 'Zephyr', 'Callirrhoe', 'Autonoe',
+    'Despina', 'Erinome', 'Laomedeia', 'Vindemiatrix', 'Sulafat',
+    'Puck', 'Charon', 'Fenrir', 'Orus', 'Enceladus', 'Umbriel', 'Algenib',
+)
+_GEMINI_VOICE_BY_LOWER = {v.lower(): v for v in GEMINI_TTS_VOICES}
+_EDGE_VOICE_RE = re.compile(r'^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9]+Neural$')
+_EDGE_RATE_RE = re.compile(r'^([+-]?)(\d{1,2})%$')
+_EDGE_PITCH_RE = re.compile(r'^([+-]?)(\d{1,2})Hz$')
+_LANG_RE = re.compile(r'^[a-z]{2,3}(?:-[A-Z]{2})?$')
+
+DEFAULT_SISTER_VOICES = {
+    'nina': {
+        'provider': 'auto',
+        'gemini_voice': 'Kore',
+        'edge_voice': 'es-MX-DaliaNeural',
+        'edge_rate': '+2%',
+        'edge_pitch': '+2Hz',
+        'style_prompt': 'Voz cálida, clara y acogedora de anfitriona en español mexicano natural.',
+        'pitch': 1.12,
+        'rate': 1.02,
+        'lang': 'es-MX',
+        'browser_voice_hint': 'dalia',
+    },
+    'elemia': {
+        'provider': 'auto',
+        'gemini_voice': 'Aoede',
+        'edge_voice': 'es-ES-ElviraNeural',
+        'edge_rate': '-3%',
+        'edge_pitch': '-1Hz',
+        'style_prompt': 'Voz serena, arquitecta y cálida de hermana mayor, pausada y expresiva.',
+        'pitch': 0.98,
+        'rate': 0.96,
+        'lang': 'es-ES',
+        'browser_voice_hint': 'elvira',
+    },
+    'chai': {
+        'provider': 'auto',
+        'gemini_voice': 'Leda',
+        'edge_voice': 'es-CO-SalomeNeural',
+        'edge_rate': '+5%',
+        'edge_pitch': '+4Hz',
+        'style_prompt': 'Voz dulce, ágil, tierna y juguetona de hermana creativa en español latinoamericano.',
+        'pitch': 1.16,
+        'rate': 1.06,
+        'lang': 'es-CO',
+        'browser_voice_hint': 'salome',
+    },
+    'nora': {
+        'provider': 'auto',
+        'gemini_voice': 'Zephyr',
+        'edge_voice': 'es-AR-ElenaNeural',
+        'edge_rate': '+0%',
+        'edge_pitch': '+3Hz',
+        'style_prompt': 'Voz brillante, amable y cercana de hermana menor en español latinoamericano.',
+        'pitch': 1.18,
+        'rate': 1.00,
+        'lang': 'es-AR',
+        'browser_voice_hint': 'elena',
+    },
+    'co': {
+        'provider': 'auto',
+        'gemini_voice': 'Orus',
+        'edge_voice': 'es-MX-JorgeNeural',
+        'edge_rate': '+0%',
+        'edge_pitch': '-2Hz',
+        'style_prompt': 'Voz firme, tranquila y cordial en español mexicano.',
+        'pitch': 0.90,
+        'rate': 1.00,
+        'lang': 'es-MX',
+        'browser_voice_hint': 'jorge',
+    },
+}
+
+
+def _normalize_voice_profile(
+    raw: dict | None,
+    identity: str,
+    existing: dict | None = None,
+) -> dict:
+    """Merge and sanitize per-sister voice configuration for Gemini/Edge/Browser TTS."""
+    who = (identity or 'nina').strip().lower()
+    base = dict(DEFAULT_SISTER_VOICES.get(who, DEFAULT_SISTER_VOICES['nina']))
+    for layer in (existing, raw):
+        if not isinstance(layer, dict):
+            continue
+        if 'provider' in layer and layer['provider'] is not None:
+            prov = str(layer['provider']).strip().lower()
+            if prov in VOICE_PROVIDERS:
+                base['provider'] = prov
+        if 'gemini_voice' in layer and layer['gemini_voice'] is not None:
+            gv = _GEMINI_VOICE_BY_LOWER.get(str(layer['gemini_voice']).strip().lower())
+            if gv:
+                base['gemini_voice'] = gv
+        if 'edge_voice' in layer and layer['edge_voice'] is not None:
+            ev = str(layer['edge_voice']).strip()[:64]
+            if _EDGE_VOICE_RE.match(ev):
+                base['edge_voice'] = ev
+        if 'edge_rate' in layer and layer['edge_rate'] is not None:
+            m = _EDGE_RATE_RE.match(str(layer['edge_rate']).strip())
+            if m:
+                sign = m.group(1) or '+'
+                val = min(35, int(m.group(2)))
+                base['edge_rate'] = f'{sign}{val}%'
+        if 'edge_pitch' in layer and layer['edge_pitch'] is not None:
+            m = _EDGE_PITCH_RE.match(str(layer['edge_pitch']).strip())
+            if m:
+                sign = m.group(1) or '+'
+                val = min(30, int(m.group(2)))
+                base['edge_pitch'] = f'{sign}{val}Hz'
+        if 'style_prompt' in layer and layer['style_prompt'] is not None:
+            base['style_prompt'] = re.sub(r'\s+', ' ', str(layer['style_prompt'])).strip()[:280]
+        if 'pitch' in layer and layer['pitch'] is not None:
+            try:
+                base['pitch'] = round(max(0.5, min(1.8, float(layer['pitch']))), 2)
+            except (TypeError, ValueError):
+                pass
+        if 'rate' in layer and layer['rate'] is not None:
+            try:
+                base['rate'] = round(max(0.6, min(1.6, float(layer['rate']))), 2)
+            except (TypeError, ValueError):
+                pass
+        if 'lang' in layer and layer['lang'] is not None:
+            lang = str(layer['lang']).strip()[:12]
+            if _LANG_RE.match(lang):
+                base['lang'] = lang
+        if 'browser_voice_hint' in layer and layer['browser_voice_hint'] is not None:
+            base['browser_voice_hint'] = re.sub(r'[^a-zA-Z0-9 _-]', '', str(layer['browser_voice_hint'])).strip()[:48]
+    return base
+
+
+def _resolve_gemini_api_key() -> str:
+    """Resolve Gemini API key from environment or local ARKAIOS MASTER KEYS without logging it."""
+    for env_name in ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'SALA_GEMINI_API_KEY'):
+        val = (os.environ.get(env_name) or '').strip().strip('"').strip("'")
+        if val and val.lower() not in ('your_key', 'changeme'):
+            return val
+    keys_file = Path(r'C:\Ruta\ARKAIOS MASTER KEYS.env')
+    if keys_file.is_file():
+        try:
+            for raw_line in keys_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+                line = raw_line.strip()
+                if line.startswith('GEMINI_API_KEY='):
+                    val = line.split('=', 1)[1].strip().strip('"').strip("'")
+                    if val and val.lower() not in ('your_key', 'changeme'):
+                        return val
+        except OSError:
+            pass
+    return ''
+
+
+def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
+    """Wrap raw 16-bit little-endian PCM bytes into a standard RIFF WAVE container."""
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(max(1, int(channels)))
+        wf.setsampwidth(2)
+        wf.setframerate(max(8000, int(sample_rate)))
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _synthesize_gemini_tts(text: str, voice_cfg: dict) -> tuple[bytes, str, str] | None:
+    """Generate expressive sister voice audio via Gemini native TTS API."""
+    api_key = _resolve_gemini_api_key()
+    if not api_key:
+        return None
+    model = os.environ.get('SALA_GEMINI_TTS_MODEL', 'gemini-2.5-flash-preview-tts').strip() or 'gemini-2.5-flash-preview-tts'
+    style = str(voice_cfg.get('style_prompt') or '').strip()
+    prompt = (
+        f'Instrucción de voz (no la leas en voz alta): {style}\n\nLee exactamente el siguiente mensaje con naturalidad:\n{text}'
+        if style else text
+    )
+    payload = json.dumps({
+        'contents': [{'parts': [{'text': prompt}]}],
+        'generationConfig': {
+            'responseModalities': ['AUDIO'],
+            'speechConfig': {
+                'voiceConfig': {
+                    'prebuiltVoiceConfig': {'voiceName': str(voice_cfg.get('gemini_voice') or 'Kore')}
+                }
+            },
+        },
+    }).encode('utf-8')
+    url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}'
+    req = Request(url, data=payload, headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        with urlopen(req, timeout=25) as resp:
+            raw_json = resp.read().decode('utf-8', errors='replace')
+        data = json.loads(raw_json)
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return None
+
+    candidates = data.get('candidates') if isinstance(data, dict) else None
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    parts = ((candidates[0] or {}).get('content') or {}).get('parts') or []
+    for part in parts:
+        inline = (part or {}).get('inlineData') or (part or {}).get('inline_data')
+        if not isinstance(inline, dict) or not inline.get('data'):
+            continue
+        try:
+            raw_audio = base64.b64decode(inline['data'])
+        except Exception:
+            continue
+        if not raw_audio:
+            continue
+        mime_raw = str(inline.get('mimeType') or inline.get('mime_type') or 'audio/L16;rate=24000').lower()
+        if 'l16' in mime_raw or 'pcm' in mime_raw:
+            rate_m = re.search(r'rate=(\d{4,6})', mime_raw)
+            rate = int(rate_m.group(1)) if rate_m else 24000
+            return _pcm16_to_wav(raw_audio, sample_rate=rate), 'audio/wav', 'wav'
+        if 'wav' in mime_raw:
+            return raw_audio, 'audio/wav', 'wav'
+        if 'mpeg' in mime_raw or 'mp3' in mime_raw:
+            return raw_audio, 'audio/mpeg', 'mp3'
+        return _pcm16_to_wav(raw_audio, sample_rate=24000), 'audio/wav', 'wav'
+    return None
 
 SISTER_CATALOG = {
     'nina': {
@@ -752,6 +976,7 @@ class SalaStore:
                 'color': cur.get('color') or cat['color'],
                 'poster': cur.get('poster') or cat['poster'],
                 'videos': merged_videos,
+                'voice': _normalize_voice_profile(cur.get('voice'), sid),
                 'st': cur.get('st', dict(cat['default_st'])),
                 'detalle': cur.get('detalle', cat['default_detalle']),
                 'updated_at': cur.get('updated_at', _now_iso()),
@@ -769,6 +994,10 @@ class SalaStore:
             'auth_enabled': auth_is_enabled(),
             'media_storage': self.drive_ssass.status(),
             'max_media_mb': max(1, MAX_MEDIA_BYTES // (1024 * 1024)),
+            'voice_catalog': {
+                'gemini_voices': list(GEMINI_TTS_VOICES),
+                'gemini_configured': bool(_resolve_gemini_api_key()),
+            },
             'sisters': sisters,
             'rooms': rooms,
             'ts': _now_iso(),
@@ -866,8 +1095,9 @@ class SalaStore:
         color: str | None = None,
         emotions: dict | None = None,
         remove_emotions: list[str] | None = None,
+        voice: dict | None = None,
     ) -> dict:
-        """Allow each sister to update her own profile photo, role, color, and custom emotions/videos."""
+        """Allow each sister to update her own profile photo, role, color, voice, and custom emotions/videos."""
         sid = (sister_id or '').strip().lower()
         if sid not in VALID_SISTERS:
             raise ValueError('sister must be nina, elemia, or chai')
@@ -893,6 +1123,11 @@ class SalaStore:
 
             if color is not None:
                 doc['color'] = _safe_color(color, SISTER_CATALOG[sid]['color'])
+
+            if voice is not None:
+                if not isinstance(voice, dict):
+                    raise ValueError('voice must be an object')
+                doc['voice'] = _normalize_voice_profile(voice, sid, existing=doc.get('voice'))
 
             custom_videos = dict(doc.get('videos') or {})
             removed = set(doc.get('removed_videos') or [])
@@ -976,13 +1211,18 @@ class SalaStore:
         if generate_audio and clean_text and not any(a['kind'] == 'audio' for a in norm_attachments):
             tts_media = self.synthesize_tts(clean_text, sender)
             if tts_media and tts_media.get('url'):
-                norm_attachments.append({
+                att = {
                     'kind': 'audio',
                     'url': tts_media['url'],
                     'mime': tts_media.get('mime', 'audio/mpeg'),
-                    'name': f'voz-{sender}.mp3',
+                    'name': tts_media.get('filename') or f'voz-{sender}.wav',
                     'tts': True,
-                })
+                }
+                if tts_media.get('voice_engine'):
+                    att['voice_engine'] = tts_media['voice_engine']
+                if tts_media.get('voice_name'):
+                    att['voice_name'] = tts_media['voice_name']
+                norm_attachments.append(att)
 
         if not clean_text and not norm_attachments:
             raise ValueError('texto or attachments required')
@@ -1542,46 +1782,97 @@ class SalaStore:
 
         return None
 
-    def synthesize_tts(self, text: str, identity: str) -> dict | None:
-        """Best-effort neural TTS via edge_tts if available; returns None silently on failure."""
+    def get_voice_profile(self, identity: str) -> dict:
+        """Return persisted + normalized voice configuration for a sister or co."""
+        who = (identity or 'nina').strip().lower()
+        existing = None
+        if who in VALID_SISTERS:
+            with self._lock:
+                if self.backend == 'mongodb' and self._mongo_db is not None:
+                    raw = self._mongo_db['sala_states'].find_one({'_id': who}) or {}
+                    existing = raw.get('voice')
+                else:
+                    existing = (self._read_local_states().get(who) or {}).get('voice')
+        return _normalize_voice_profile(None, who, existing=existing)
+
+    def synthesize_tts(
+        self,
+        text: str,
+        identity: str,
+        voice_override: dict | None = None,
+    ) -> dict | None:
+        """Synthesize per-sister voice via Gemini TTS API first, then edge_tts fallback."""
         clean = re.sub(r'\s+', ' ', str(text or '')).strip()[:800]
         if not clean:
             return None
-        try:
-            import edge_tts  # type: ignore
-        except ImportError:
-            return None
 
         who = (identity or 'nina').strip().lower()
-        voice = SISTER_TTS_VOICES.get(who, SISTER_TTS_VOICES['nina'])
-
-        async def _render() -> bytes:
-            comm = edge_tts.Communicate(clean, voice)
-            chunks = bytearray()
-            async for part in comm.stream():
-                if part.get('type') == 'audio' and part.get('data'):
-                    chunks.extend(part['data'])
-            return bytes(chunks)
-
-        try:
-            audio_bytes = asyncio.run(_render())
-        except Exception:
+        vcfg = _normalize_voice_profile(voice_override, who, existing=self.get_voice_profile(who))
+        provider = vcfg.get('provider', 'auto')
+        if provider == 'browser':
             return None
 
-        if not audio_bytes:
-            return None
+        if provider in ('auto', 'gemini'):
+            gem = _synthesize_gemini_tts(clean, vcfg)
+            if gem is not None:
+                audio_bytes, mime, ext = gem
+                try:
+                    b64 = base64.b64encode(audio_bytes).decode('ascii')
+                    saved = self.save_media(
+                        data_base64=b64,
+                        mime=mime,
+                        uploaded_by=who,
+                        filename=f'voz-{who}.{ext}',
+                        kind='audio',
+                    )
+                    saved['voice_engine'] = 'gemini'
+                    saved['voice_name'] = vcfg.get('gemini_voice')
+                    return saved
+                except Exception:
+                    pass
 
-        try:
-            b64 = base64.b64encode(audio_bytes).decode('ascii')
-            return self.save_media(
-                data_base64=b64,
-                mime='audio/mpeg',
-                uploaded_by=who,
-                filename=f'voz-{who}.mp3',
-                kind='audio',
-            )
-        except Exception:
-            return None
+        if provider in ('auto', 'edge'):
+            try:
+                import edge_tts  # type: ignore
+            except ImportError:
+                return None
+
+            voice = str(vcfg.get('edge_voice') or SISTER_TTS_VOICES.get(who, SISTER_TTS_VOICES['nina']))
+            edge_rate = str(vcfg.get('edge_rate') or '+0%')
+            edge_pitch = str(vcfg.get('edge_pitch') or '+0Hz')
+
+            async def _render() -> bytes:
+                comm = edge_tts.Communicate(clean, voice, rate=edge_rate, pitch=edge_pitch)
+                chunks = bytearray()
+                async for part in comm.stream():
+                    if part.get('type') == 'audio' and part.get('data'):
+                        chunks.extend(part['data'])
+                return bytes(chunks)
+
+            try:
+                audio_bytes = asyncio.run(_render())
+            except Exception:
+                return None
+
+            if not audio_bytes:
+                return None
+
+            try:
+                b64 = base64.b64encode(audio_bytes).decode('ascii')
+                saved = self.save_media(
+                    data_base64=b64,
+                    mime='audio/mpeg',
+                    uploaded_by=who,
+                    filename=f'voz-{who}.mp3',
+                    kind='audio',
+                )
+                saved['voice_engine'] = 'edge_tts'
+                saved['voice_name'] = voice
+                return saved
+            except Exception:
+                return None
+
+        return None
 
     def close(self) -> None:
         if self._mongo_client is not None:
