@@ -76,6 +76,10 @@ class SalaHTTPTests(unittest.TestCase):
             self.assertNotIn("frame-ancestors 'none'", csp)
             self.assertIn('frame-ancestors', csp)
             self.assertIn('frame-ancestors *', csp)
+        opt_status, _, opt_headers = self.req('OPTIONS', '/api/sala/messages')
+        self.assertEqual(opt_status, 204)
+        self.assertEqual(opt_headers.get('Access-Control-Allow-Origin'), '*')
+        self.assertIn('Authorization', opt_headers.get('Access-Control-Allow-Headers', ''))
 
     def test_sala_html_works_in_sandboxed_iframe(self):
         status, body, _ = self.req('GET', '/sala')

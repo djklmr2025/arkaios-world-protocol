@@ -135,7 +135,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-            self.send_header('Access-Control-Allow-Headers', '*')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Arkaios-Visitor-Session, X-Requested-With')
             if extra_headers:
                 for hk, hv in extra_headers:
                     self.send_header(hk, hv)
@@ -212,6 +212,17 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 self._error(HTTPStatus.UNAUTHORIZED, 'visitor_login_required',
                             'sign in with Google before publishing public feedback')
             return session
+
+        def do_OPTIONS(self):
+            if not self._host_ok():
+                return
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Arkaios-Visitor-Session, X-Requested-With')
+            self.send_header('Access-Control-Max-Age', '86400')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
         def do_GET(self):
             if not self._host_ok():
@@ -1020,6 +1031,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                     self.send_header('Cache-Control', 'public, max-age=3600')
                     self.send_header('ETag', etag)
                     self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.send_header('Access-Control-Allow-Origin', '*')
                     self.end_headers()
                     self.wfile.write(chunk)
                     return
