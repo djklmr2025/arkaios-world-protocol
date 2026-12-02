@@ -366,6 +366,79 @@
     }
     .visto img { width: 15px; height: 15px; border-radius: 50%; object-fit: cover; }
 
+    .meeting-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--borde);
+      background: var(--panel-2);
+      font-size: .74rem;
+    }
+    .sister-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--borde);
+      background: var(--panel);
+      color: var(--texto);
+      white-space: nowrap;
+    }
+    .sister-pill .pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #64748b;
+      flex: none;
+    }
+    .sister-pill.online .pill-dot { background: #32B877; box-shadow: 0 0 6px rgba(50,184,119,.7); }
+    .sister-pill.turn .pill-dot { background: #E8A838; }
+    .sister-pill .pill-meta { color: var(--texto-suave); font-size: .69rem; }
+    .sister-pill .pill-wait { color: #fbbf24; font-weight: 600; font-size: .69rem; }
+    .sister-pill .pill-typ { color: #38bdf8; font-weight: 600; font-size: .69rem; }
+    .chai-turn-btn {
+      margin-left: auto;
+      border: 1px solid color-mix(in srgb, #43C98D 55%, var(--borde));
+      background: color-mix(in srgb, #43C98D 16%, var(--panel));
+      color: var(--texto);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: .72rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .chai-turn-btn:hover { background: color-mix(in srgb, #43C98D 28%, var(--panel)); }
+    .typing-bar {
+      padding: 4px 16px;
+      font-size: .75rem;
+      color: #38bdf8;
+      background: var(--panel);
+      border-top: 1px solid var(--borde);
+    }
+    .typing-bar[hidden] { display: none; }
+    .msg-checks {
+      font-size: .72rem;
+      font-weight: 800;
+      letter-spacing: -1.5px;
+      user-select: none;
+    }
+    .msg-checks.check-sent { color: rgba(255,255,255,.55); }
+    .msg-checks.check-delivered { color: rgba(255,255,255,.72); }
+    .msg-checks.check-read { color: #38bdf8; text-shadow: 0 0 6px rgba(56,189,248,.4); }
+    .reply-latency {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, #32B877 16%, transparent);
+      color: #6ee7b7;
+      font-size: .66rem;
+      font-weight: 700;
+    }
+
     .composer-notice {
       padding: 7px 14px;
       font-size: .78rem;
@@ -450,9 +523,9 @@
     .msg-foot {
       display: flex;
       align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
-      margin-top: 4px;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 5px;
     }
     .msg-tts-btn {
       border: 1px solid rgba(128,128,128,.3);
@@ -979,7 +1052,11 @@
           </span>
         </div>
 
+        <div id="meetingBar" class="meeting-bar" aria-live="polite"></div>
+
         <div class="mensajes" id="mensajes" aria-live="polite"></div>
+
+        <div id="typingBar" class="typing-bar" hidden aria-live="polite"></div>
 
         <div id="composerNotice" class="composer-notice" role="status" hidden></div>
 
@@ -1232,6 +1309,80 @@
       return `${(num / (1024 * 1024)).toFixed(1)} MB`;
     }
 
+    function formatDurationMs(ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n < 0) return "";
+      const sec = Math.max(1, Math.round(n / 1000));
+      if (sec < 60) return `${sec}s`;
+      const mins = Math.floor(sec / 60);
+      const rem = sec % 60;
+      return rem ? `${mins}m ${rem}s` : `${mins}m`;
+    }
+
+    function formatAgo(isoTs) {
+      if (!isoTs) return "";
+      const t = Date.parse(isoTs);
+      if (!Number.isFinite(t)) return "";
+      const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+      if (sec < 15) return "ahora";
+      if (sec < 60) return `hace ${sec}s`;
+      const mins = Math.floor(sec / 60);
+      if (mins < 60) return `hace ${mins}m`;
+      return `hace ${Math.floor(mins / 60)}h`;
+    }
+
+    function pintarMeetingBar() {
+      const bar = $("meetingBar");
+      if (!bar) return;
+      const pres = state.presence || {};
+      const pills = ORDEN.map((id) => {
+        const h = state.sisters[id];
+        const p = pres[id] || {};
+        if (!h) return "";
+        const isOnline = Boolean(p.online);
+        const isTurn = p.mode === "on_demand";
+        const cls = isOnline ? "online" : (isTurn ? "turn" : "");
+        let statusTag = "";
+        if (p.typing) {
+          statusTag = `<span class="pill-typ">✍️ escribiendo…</span>`;
+        } else if (p.waiting_since) {
+          const waitMs = Math.max(0, Date.now() - Date.parse(p.waiting_since));
+          const seenIcon = p.has_seen_last ? "✓✓ " : "";
+          statusTag = `<span class="pill-wait">${seenIcon}⏳ ${esc(formatDurationMs(waitMs) || "0s")}</span>`;
+        } else if (p.last_reply_ms != null) {
+          statusTag = `<span class="pill-meta">⚡ ${esc(formatDurationMs(p.last_reply_ms))}</span>`;
+        } else if (p.last_seen) {
+          statusTag = `<span class="pill-meta">${esc(formatAgo(p.last_seen))}</span>`;
+        }
+        const tip = `${h.nombre} · ${p.mode_label || "Conectada"}${p.last_seen ? " · Últ. actividad " + formatAgo(p.last_seen) : ""}`;
+        return `<span class="sister-pill ${cls}" title="${esc(tip)}">` +
+          `<span class="pill-dot"></span>` +
+          `<strong>${esc(id === "chai" ? "Chai" : h.nombre)}</strong>` +
+          `<span class="pill-meta">${esc(p.mode_label || "")}</span>` +
+          statusTag +
+        `</span>`;
+      }).filter(Boolean).join("");
+
+      const chaiBtn = `<button type="button" id="btnChaiTurn" class="chai-turn-btn" data-chai-turn="1" title="Copia el aviso de turno para pulsar [Consultar y responder en la Sala] en ChatGPT">💙 Chai · Consultar junta y responder</button>`;
+      const refreshBtn = `<button type="button" id="btnRefreshNow" class="tool-btn" data-refresh-sala="1" title="Actualizar sala ahora">🔄</button>`;
+      bar.innerHTML = pills + chaiBtn + refreshBtn;
+    }
+
+    function pintarTypingBar() {
+      const bar = $("typingBar");
+      if (!bar) return;
+      const list = (state.typing && Array.isArray(state.typing[salaActual])) ? state.typing[salaActual] : [];
+      const others = list.filter((it) => it && it.actor);
+      if (!others.length) {
+        bar.hidden = true;
+        bar.textContent = "";
+        return;
+      }
+      const names = others.map((it) => it.nombre || it.actor).join(", ");
+      bar.textContent = `✍️ ${names} ${others.length > 1 ? "están" : "está"} escribiendo en vivo…`;
+      bar.hidden = false;
+    }
+
     function pintarLista(force) {
       const sig = salaActual + "|" + JSON.stringify(Object.keys(SALAS).map((s) => {
         const u = ultimoMensaje(s);
@@ -1370,14 +1521,50 @@
       return items ? `<div class="msg-media">${items}</div>` : "";
     }
 
-    function burbujaHTML(m) {
+    function msgReplyLatencyMs(m, idx, arr) {
+      if (m && typeof m.reply_ms === "number" && Number.isFinite(m.reply_ms) && m.reply_ms >= 0) {
+        return m.reply_ms;
+      }
+      if (!m || !m.ts || !Array.isArray(arr) || idx <= 0) return null;
+      const curT = Date.parse(m.ts);
+      if (!Number.isFinite(curT)) return null;
+      for (let j = idx - 1; j >= 0; j--) {
+        const prev = arr[j];
+        if (prev && prev.tipo === "mensaje" && prev.de && prev.de !== m.de && prev.ts) {
+          const prevT = Date.parse(prev.ts);
+          if (Number.isFinite(prevT)) {
+            const diff = curT - prevT;
+            if (diff >= 0 && diff <= 1800000) return diff;
+          }
+          break;
+        }
+      }
+      return null;
+    }
+
+    function checkBadgeHTML(m, idx, arr) {
+      const vistos = Array.isArray(m.visto) ? m.visto : [];
+      if (vistos.length > 0) {
+        const names = vistos.map((id) => (state.sisters[id] ? state.sisters[id].nombre : id)).join(", ");
+        return `<span class="msg-checks check-read" title="Leído por ${esc(names)}">✓✓</span>`;
+      }
+      const pres = state.presence || {};
+      const anyOnline = ORDEN.some((id) => pres[id] && pres[id].online);
+      const hasReplyAfter = Array.isArray(arr) && arr.slice(idx + 1).some((n) => n && n.tipo === "mensaje" && n.de !== "co");
+      if (anyOnline || hasReplyAfter) {
+        return `<span class="msg-checks check-delivered" title="Entregado al servidor y hermanas activas">✓✓</span>`;
+      }
+      return `<span class="msg-checks check-sent" title="Enviado al servidor (esperando recepción)">✓</span>`;
+    }
+
+    function burbujaHTML(m, idx = 0, arr = []) {
       if (m.tipo === "aviso") {
         return `<div class="aviso">${esc(m.texto)}</div>`;
       }
       const textHtml = m.texto ? `<div>${esc(m.texto)}</div>` : "";
       const mediaHtml = attachmentsHTML(m);
       const ttsBtn = m.texto
-        ? `<div class="msg-foot"><button type="button" class="msg-tts-btn" data-tts-sender="${esc(m.de || "nina")}" data-tts-text="${esc(m.texto)}" title="Escuchar en voz alta">🔊 Escuchar</button></div>`
+        ? `<button type="button" class="msg-tts-btn" data-tts-sender="${esc(m.de || "nina")}" data-tts-text="${esc(m.texto)}" title="Escuchar en voz alta">🔊 Escuchar</button>`
         : "";
       if (m.de === "co") {
         let visto = "";
@@ -1387,25 +1574,30 @@
             return h ? `<img src="${esc(h.poster)}" alt="${esc(h.nombre)}" title="${esc(h.nombre)}" />` : "";
           }).join("") + `</div>`;
         }
+        const footHtml = `<div class="msg-foot">${ttsBtn || "<span></span>"}${checkBadgeHTML(m, idx, arr)}</div>`;
         return `<div class="msg mio"><div class="cuerpo"><p class="quien">${esc(m.nombre || "C.O.")}<span class="hora">${esc(m.hora)}</span></p>` +
-          `<div class="burbuja">${textHtml}${mediaHtml}${ttsBtn}</div>${visto}</div></div>`;
+          `<div class="burbuja">${textHtml}${mediaHtml}${footHtml}</div>${visto}</div></div>`;
       }
       const h = state.sisters[m.de];
       const color = h ? h.color : "var(--texto)";
+      const latMs = msgReplyLatencyMs(m, idx, arr);
+      const latBadge = latMs != null ? `<span class="reply-latency" title="Tiempo de respuesta">⚡ ${esc(formatDurationMs(latMs))}</span>` : "";
+      const footHtml = ttsBtn ? `<div class="msg-foot">${ttsBtn}<span></span></div>` : "";
       return `<div class="msg">${avatarHTML(m.de, 34, false)}` +
-        `<div class="cuerpo"><p class="quien" style="color:${esc(color)}">${esc(m.nombre || (h ? h.nombre : m.de))}<span class="hora">${esc(m.hora)}</span></p>` +
-        `<div class="burbuja">${textHtml}${mediaHtml}${ttsBtn}</div></div></div>`;
+        `<div class="cuerpo"><p class="quien" style="color:${esc(color)}">${esc(m.nombre || (h ? h.nombre : m.de))}<span class="hora">${esc(m.hora)}</span>${latBadge}</p>` +
+        `<div class="burbuja">${textHtml}${mediaHtml}${footHtml}</div></div></div>`;
     }
 
     function pintarMensajes(forceScroll) {
       const arr = state.rooms[salaActual] || [];
-      const sig = salaActual + "|" + arr.length + "|" + (arr.length ? arr[arr.length - 1].id : "");
+      const vistoSig = arr.slice(-25).map((m) => (m && Array.isArray(m.visto) ? m.visto.length : 0)).join(",");
+      const sig = salaActual + "|" + arr.length + "|" + (arr.length ? arr[arr.length - 1].id : "") + "|" + vistoSig;
       if (sig === lastMsgSignature && !forceScroll) return;
       lastMsgSignature = sig;
       const box = $("mensajes");
       const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
       box.innerHTML = arr.length
-        ? arr.map(burbujaHTML).join("")
+        ? arr.map((m, idx) => burbujaHTML(m, idx, arr)).join("")
         : `<div class="aviso">Sala limpia · lista para una nueva tarea</div>`;
       if (forceScroll || nearBottom) {
         box.scrollTop = box.scrollHeight;
@@ -1561,6 +1753,8 @@
         $("btnAuthKey").hidden = !data.auth_enabled && !coVerified;
         pintarLista(false);
         pintarEncabezado();
+        pintarMeetingBar();
+        pintarTypingBar();
         pintarMensajes(forceScroll);
         pintarStage(false);
 
@@ -2177,6 +2371,7 @@
           uploaded = await uploadPendingMedia();
         }
         const de = $("senderSelect") ? $("senderSelect").value : "co";
+        enviarEstadoTyping(false);
         const ok = await enviarMensaje(salaActual, de, texto, uploaded, ttsSendOn);
         if (ok) {
           if (input) {
@@ -2359,10 +2554,58 @@
         dispararEnvio();
       }
     });
+    let _lastTypingSentAt = 0;
+    let _typingIdleTimer = null;
+
+    async function enviarEstadoTyping(isTyping) {
+      if (!coVerified && !verifiedIdentity && authEnabledFromServer) return;
+      const now = Date.now();
+      if (isTyping && now - _lastTypingSentAt < 4000) return;
+      _lastTypingSentAt = isTyping ? now : 0;
+      try {
+        const actor = $("senderSelect") ? $("senderSelect").value : (verifiedIdentity || "co");
+        await fetch("/api/sala/typing", {
+          method: "POST",
+          headers: authHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify({ sala: salaActual, actor, typing: Boolean(isTyping) })
+        });
+      } catch (_) {}
+    }
+
+    function copiarAvisoChai() {
+      const promptText = "Chai, consulta ahora mismo la Sala grupal (GET /api/sala/state), lee los mensajes nuevos y responde en la Sala grupal.";
+      const okNotice = () => mostrarAvisoComposer("✓ Turno para Chai copiado — ve a ChatGPT y pulsa [Consultar y responder en la Sala] (o pega con Ctrl+V).", "ok");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(promptText).then(okNotice).catch(okNotice);
+      } else {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = promptText;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        } catch (_) {}
+        okNotice();
+      }
+    }
+
     $("entrada").addEventListener("input", function () {
       limpiarAvisoComposer();
       this.style.height = "auto";
       this.style.height = Math.min(this.scrollHeight, 100) + "px";
+      const hasText = Boolean(this.value.trim());
+      if (hasText) {
+        enviarEstadoTyping(true);
+        if (_typingIdleTimer) clearTimeout(_typingIdleTimer);
+        _typingIdleTimer = setTimeout(() => enviarEstadoTyping(false), 6000);
+      } else {
+        if (_typingIdleTimer) clearTimeout(_typingIdleTimer);
+        enviarEstadoTyping(false);
+      }
     });
 
     function enviarEstadoLibre(form) {
@@ -2434,6 +2677,14 @@
     }
 
     document.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-chai-turn]")) {
+        copiarAvisoChai();
+        return;
+      }
+      if (ev.target.closest("[data-refresh-sala]")) {
+        cargarEstado(true);
+        return;
+      }
       const btnRmPending = ev.target.closest("[data-rm-pending]");
       if (btnRmPending) {
         const idx = Number(btnRmPending.getAttribute("data-rm-pending"));
@@ -2594,6 +2845,7 @@
     verificarIdentidadCO();
     cargarEstado(true);
     setInterval(() => cargarEstado(false), 3000);
+    setInterval(pintarMeetingBar, 1000);
   </script>
 </body>
 </html>

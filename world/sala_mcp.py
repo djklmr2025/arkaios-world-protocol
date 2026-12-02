@@ -258,6 +258,28 @@ def build_openapi_spec(server_url: str = 'https://arkaios-world.onrender.com') -
                     'responses': {'200': {'description': 'Lectura registrada'}},
                 }
             },
+            '/api/sala/typing': {
+                'post': {
+                    'operationId': 'setSalaTyping',
+                    'summary': 'Indicar presencia y estado "escribiendo..." en tiempo real en una sala',
+                    'requestBody': {
+                        'required': True,
+                        'content': {
+                            'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'properties': {
+                                        'sala': {'type': 'string', 'enum': ['grupal', 'nina', 'elemia', 'chai', 'nora'], 'default': 'grupal'},
+                                        'typing': {'type': 'boolean', 'default': True},
+                                        'note': {'type': 'string'},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    'responses': {'200': {'description': 'Indicador de escritura actualizado'}},
+                }
+            },
             '/api/sala/archive': {
                 'post': {
                     'operationId': 'archiveSalaMessages',

@@ -542,6 +542,21 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def _parse_iso_ts(value: str | None) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith('Z'):
+        raw = raw[:-1] + '+00:00'
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
 def _now_hhmm() -> str:
     return datetime.now().strftime('%H:%M')
 
@@ -846,6 +861,8 @@ class SalaStore:
         self.media_dir = self.state_dir / 'sala_media'
         self.drive_ssass = DriveSSASSClient()
         self._lock = threading.Lock()
+        self._typing: dict[tuple[str, str], dict] = {}
+        self._last_seen: dict[str, str] = {}
         self._mongo_client = None
         self._mongo_db = None
         self.backend = 'local'
@@ -943,10 +960,200 @@ class SalaStore:
         with path.open('a', encoding='utf-8') as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + '\n')
 
-    # ---------------- Shared Sala (with C.O.) ----------------
+    # ---------------- Presence, Typing & Shared Sala (with C.O.) ----------------
+
+    _PRESENCE_META = {
+        'elemia': {'mode': 'live', 'mode_label': 'En vivo · Vigía 1m'},
+        'nina': {'mode': 'live', 'mode_label': 'En vivo · Bus local'},
+        'chai': {'mode': 'on_demand', 'mode_label': 'Por turno · ChatGPT'},
+        'nora': {'mode': 'bridge', 'mode_label': 'Puente WhatsApp'},
+        'co': {'mode': 'live', 'mode_label': 'Anfitrión'},
+    }
+
+    def touch_presence(self, actor: str) -> None:
+        who = (actor or '').strip().lower()
+        if who not in DEFAULT_AUTHORS:
+            return
+        with self._lock:
+            self._last_seen[who] = _now_iso()
+
+    def _prune_typing_locked(self, now_mono: float | None = None) -> None:
+        now = time.monotonic() if now_mono is None else now_mono
+        expired = [k for k, v in self._typing.items() if v.get('expires_at', 0.0) <= now]
+        for k in expired:
+            self._typing.pop(k, None)
+
+    def set_typing(self, sala: str, actor: str, typing: bool = True, note: str | None = None) -> dict:
+        room = (sala or 'grupal').strip().lower()
+        if room not in VALID_ROOMS:
+            raise ValueError('sala must be grupal, nina, elemia, chai, or nora')
+        who = (actor or 'co').strip().lower()
+        if who not in DEFAULT_AUTHORS:
+            raise ValueError('unknown actor')
+        now_iso = _now_iso()
+        clean_note = (note or '').strip()[:60]
+        with self._lock:
+            self._last_seen[who] = now_iso
+            self._prune_typing_locked()
+            key = (room, who)
+            if typing:
+                self._typing[key] = {
+                    'sala': room,
+                    'actor': who,
+                    'nombre': DEFAULT_AUTHORS[who],
+                    'note': clean_note,
+                    'ts': now_iso,
+                    'expires_at': time.monotonic() + 15.0,
+                }
+            else:
+                self._typing.pop(key, None)
+        return {'ok': True, 'sala': room, 'actor': who, 'typing': bool(typing), 'ts': now_iso}
+
+    def _compute_reply_meta_locked(self, room: str, sender: str, now_iso: str) -> tuple[int | None, str | None]:
+        now_dt = _parse_iso_ts(now_iso)
+        if now_dt is None:
+            return None, None
+        prev_msg = None
+        if self.backend == 'mongodb' and self._mongo_db is not None:
+            prev_msg = self._mongo_db['sala_messages'].find_one(
+                {'sala': room, 'tipo': 'mensaje', 'de': {'$ne': sender}},
+                {'_id': 0, 'de': 1, 'ts': 1},
+                sort=[('ts', -1)],
+            )
+        else:
+            for r in reversed(self._read_jsonl(self.messages_file, limit=250)):
+                if r.get('sala') == room and r.get('tipo') == 'mensaje' and r.get('de') != sender:
+                    prev_msg = r
+                    break
+        if not prev_msg:
+            return None, None
+        prev_dt = _parse_iso_ts(prev_msg.get('ts'))
+        if prev_dt is None:
+            return None, None
+        delta_ms = int((now_dt - prev_dt).total_seconds() * 1000)
+        if 0 <= delta_ms <= 1_800_000:
+            return delta_ms, str(prev_msg.get('de') or '') or None
+        return None, None
+
+    def _build_presence(
+        self,
+        sisters: dict,
+        rooms: dict[str, list[dict]],
+        last_seen_map: dict[str, str],
+        typing_by_room: dict[str, list[dict]],
+    ) -> dict:
+        now_dt = datetime.now(timezone.utc)
+        typing_actors = {
+            item.get('actor')
+            for items in typing_by_room.values()
+            for item in items
+            if item.get('actor')
+        }
+        grupal_msgs = [m for m in rooms.get('grupal', []) if m.get('tipo') == 'mensaje']
+
+        # Latest message from C.O. in grupal for waiting timer
+        last_co_idx = -1
+        for idx in range(len(grupal_msgs) - 1, -1, -1):
+            if grupal_msgs[idx].get('de') == 'co':
+                last_co_idx = idx
+                break
+        last_co_msg = grupal_msgs[last_co_idx] if last_co_idx >= 0 else None
+        last_co_dt = _parse_iso_ts(last_co_msg.get('ts')) if last_co_msg else None
+        co_waiting_active = (
+            last_co_msg is not None
+            and last_co_dt is not None
+            and 0 <= (now_dt - last_co_dt).total_seconds() <= 1800
+        )
+
+        presence = {}
+        for actor_id in (*VALID_SISTERS, 'co'):
+            meta = self._PRESENCE_META.get(actor_id, {'mode': 'live', 'mode_label': 'Activo'})
+            candidates: list[tuple[datetime, str]] = []
+
+            def _add_ts(ts_val: str | None) -> None:
+                dt = _parse_iso_ts(ts_val)
+                if dt is not None and isinstance(ts_val, str):
+                    candidates.append((dt, ts_val))
+
+            _add_ts(last_seen_map.get(actor_id))
+            if actor_id in sisters:
+                _add_ts(sisters[actor_id].get('updated_at'))
+            for r_msgs in rooms.values():
+                for m in reversed(r_msgs):
+                    if m.get('de') == actor_id:
+                        _add_ts(m.get('ts'))
+                        break
+            for item in typing_by_room.get('grupal', []):
+                if item.get('actor') == actor_id:
+                    _add_ts(item.get('ts'))
+
+            last_seen_dt, last_seen_iso = max(candidates, key=lambda x: x[0]) if candidates else (None, None)
+            is_typing = actor_id in typing_actors
+            online = is_typing or (
+                last_seen_dt is not None and (now_dt - last_seen_dt).total_seconds() <= 180
+            )
+
+            # Last measured reply latency in grupal
+            last_reply_ms = None
+            for i in range(len(grupal_msgs) - 1, -1, -1):
+                m = grupal_msgs[i]
+                if m.get('de') != actor_id:
+                    continue
+                if isinstance(m.get('reply_ms'), (int, float)):
+                    last_reply_ms = int(m['reply_ms'])
+                    break
+                cur_dt = _parse_iso_ts(m.get('ts'))
+                if cur_dt is not None:
+                    for j in range(i - 1, -1, -1):
+                        prev_m = grupal_msgs[j]
+                        if prev_m.get('de') != actor_id:
+                            prev_dt = _parse_iso_ts(prev_m.get('ts'))
+                            if prev_dt is not None:
+                                delta_ms = int((cur_dt - prev_dt).total_seconds() * 1000)
+                                if 0 <= delta_ms <= 1_800_000:
+                                    last_reply_ms = delta_ms
+                            break
+                break
+
+            waiting_since = None
+            has_seen_last = False
+            if actor_id != 'co' and co_waiting_active and last_co_msg is not None:
+                replied_after = any(
+                    grupal_msgs[k].get('de') == actor_id
+                    for k in range(last_co_idx + 1, len(grupal_msgs))
+                )
+                if not replied_after:
+                    waiting_since = last_co_msg.get('ts')
+                    has_seen_last = actor_id in (last_co_msg.get('visto') or [])
+
+            presence[actor_id] = {
+                'id': actor_id,
+                'nombre': DEFAULT_AUTHORS.get(actor_id, actor_id),
+                'mode': meta['mode'],
+                'mode_label': meta['mode_label'],
+                'online': online,
+                'typing': is_typing,
+                'last_seen': last_seen_iso,
+                'last_reply_ms': last_reply_ms,
+                'waiting_since': waiting_since,
+                'has_seen_last': has_seen_last,
+            }
+        return presence
 
     def get_snapshot(self, limit: int = 250) -> dict:
         with self._lock:
+            self._prune_typing_locked()
+            typing_by_room: dict[str, list[dict]] = {r: [] for r in VALID_ROOMS}
+            for item in self._typing.values():
+                r_name = item.get('sala')
+                if r_name in typing_by_room:
+                    typing_by_room[r_name].append({
+                        'actor': item['actor'],
+                        'nombre': item['nombre'],
+                        'note': item.get('note') or '',
+                        'ts': item['ts'],
+                    })
+            last_seen_copy = dict(self._last_seen)
             if self.backend == 'mongodb' and self._mongo_db is not None:
                 states = _default_states()
                 for doc in self._mongo_db['sala_states'].find({}):
@@ -988,6 +1195,8 @@ class SalaStore:
             if sala in rooms:
                 rooms[sala].append(m)
 
+        presence = self._build_presence(sisters, rooms, last_seen_copy, typing_by_room)
+
         return {
             'ok': True,
             'backend': self.backend,
@@ -1000,6 +1209,8 @@ class SalaStore:
             },
             'sisters': sisters,
             'rooms': rooms,
+            'typing': typing_by_room,
+            'presence': presence,
             'ts': _now_iso(),
         }
 
@@ -1074,6 +1285,7 @@ class SalaStore:
             }
 
         with self._lock:
+            self._last_seen[sid] = ts
             if self.backend == 'mongodb' and self._mongo_db is not None:
                 self._mongo_db['sala_states'].replace_one({'_id': sid}, {'_id': sid, **new_doc}, upsert=True)
                 if notice is not None:
@@ -1160,6 +1372,7 @@ class SalaStore:
             doc['videos'] = custom_videos
             doc['removed_videos'] = sorted(removed)
             doc['updated_at'] = _now_iso()
+            self._last_seen[sid] = doc['updated_at']
 
             if self.backend == 'mongodb' and self._mongo_db is not None:
                 self._mongo_db['sala_states'].replace_one({'_id': sid}, {'_id': sid, **doc}, upsert=True)
@@ -1244,6 +1457,13 @@ class SalaStore:
             msg['attachments'] = norm_attachments
 
         with self._lock:
+            self._last_seen[sender] = msg['ts']
+            self._typing.pop((room, sender), None)
+            reply_ms, reply_to_de = self._compute_reply_meta_locked(room, sender, msg['ts'])
+            if reply_ms is not None:
+                msg['reply_ms'] = reply_ms
+                if reply_to_de:
+                    msg['reply_to_de'] = reply_to_de
             if self.backend == 'mongodb' and self._mongo_db is not None:
                 self._mongo_db['sala_messages'].insert_one({'_id': msg['id'], **msg})
             else:
@@ -1262,6 +1482,7 @@ class SalaStore:
 
         updated = 0
         with self._lock:
+            self._last_seen[who] = _now_iso()
             if self.backend == 'mongodb' and self._mongo_db is not None:
                 res = self._mongo_db['sala_messages'].update_many(
                     {'sala': room, 'tipo': 'mensaje', 'de': {'$ne': who}, 'visto': {'$ne': who}},

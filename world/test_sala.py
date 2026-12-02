@@ -809,6 +809,78 @@ class SalaHTTPTests(unittest.TestCase):
                 else:
                     os.environ[k] = old
 
+    def test_presence_typing_reply_ms_and_whatsapp_ui_markers(self):
+        prev = {k: os.environ.get(k) for k in ('SALA_KEY_CO', 'SALA_KEY_ELEMIA', 'SALA_KEY_NINA', 'SALA_KEY_CHAI', 'SALA_KEY_NORA')}
+        try:
+            os.environ['SALA_KEY_CO'] = 'test_key_co_pres'
+            os.environ['SALA_KEY_ELEMIA'] = 'test_key_elemia_pres'
+            os.environ['SALA_KEY_NINA'] = 'test_key_nina_pres'
+            os.environ['SALA_KEY_CHAI'] = 'test_key_chai_pres'
+            os.environ['SALA_KEY_NORA'] = 'test_key_nora_pres'
+            co_h = {'Authorization': 'Bearer test_key_co_pres'}
+            el_h = {'Authorization': 'Bearer test_key_elemia_pres'}
+
+            # 1. C.O. sends a message -> presence.elemia.waiting_since becomes populated
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'de': 'co',
+                'texto': 'Hola hermanas, probando espera y palomitas',
+            }, co_h)
+            self.assertEqual(status, 201, body)
+
+            status, body, _ = self.req('GET', '/api/sala/state')
+            self.assertEqual(status, 200)
+            snap = json.loads(body)
+            self.assertIn('presence', snap)
+            self.assertIn('typing', snap)
+            self.assertIsNotNone(snap['presence']['elemia']['waiting_since'])
+            self.assertFalse(snap['presence']['elemia']['has_seen_last'])
+            self.assertEqual(snap['presence']['chai']['mode'], 'on_demand')
+
+            # 2. ELEMIA sets typing=True -> visible in typing['grupal'] and clears when she replies
+            status, body, _ = self.req('POST', '/api/sala/typing', {
+                'sala': 'grupal',
+                'typing': True,
+            }, el_h)
+            self.assertEqual(status, 200, body)
+            status, body, _ = self.req('GET', '/api/sala/state')
+            snap2 = json.loads(body)
+            self.assertTrue(any(t['actor'] == 'elemia' for t in snap2['typing']['grupal']))
+            self.assertTrue(snap2['presence']['elemia']['online'])
+            self.assertTrue(snap2['presence']['elemia']['typing'])
+
+            # 3. ELEMIA marks read and replies -> reply_ms measured, typing cleared, waiting_since cleared
+            status, _, _ = self.req('POST', '/api/sala/read', {'sala': 'grupal'}, el_h)
+            self.assertEqual(status, 200)
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'texto': 'Presente, C.O.',
+            }, el_h)
+            self.assertEqual(status, 201, body)
+            msg_el = json.loads(body)['message']
+            self.assertIn('reply_ms', msg_el)
+            self.assertGreaterEqual(msg_el['reply_ms'], 0)
+
+            status, body, _ = self.req('GET', '/api/sala/state')
+            snap3 = json.loads(body)
+            self.assertEqual(snap3['typing']['grupal'], [])
+            self.assertIsNone(snap3['presence']['elemia']['waiting_since'])
+            self.assertIsNotNone(snap3['presence']['elemia']['last_reply_ms'])
+
+            # 4. Verify UI markers in sala.html without forbidden calls
+            html_path = Path(__file__).resolve().parent / 'client' / 'sala.html'
+            html = html_path.read_text(encoding='utf-8')
+            for marker in ('meetingBar', 'typingBar', 'msg-checks', 'btnChaiTurn', '/api/sala/typing', 'reply-latency'):
+                self.assertIn(marker, html)
+            for forbidden in ('prompt(', 'confirm(', 'alert(', 'requestSubmit('):
+                self.assertNotIn(forbidden, html)
+        finally:
+            for k, old in prev.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
 
 if __name__ == '__main__':
     unittest.main()

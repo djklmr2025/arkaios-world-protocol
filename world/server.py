@@ -250,6 +250,9 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 scheme = 'https' if allow_external and not host.startswith(('127.0.0.1', 'localhost')) else 'http'
                 return self._send_json(HTTPStatus.OK, build_openapi_spec(f'{scheme}://{host}'))
             if url.path == '/api/sala/state':
+                who, _ = self._authenticate_sala_request(allow_local_co=False)
+                if who is not None:
+                    active_sala_store.touch_presence(who)
                 return self._send_json(HTTPStatus.OK, active_sala_store.get_snapshot())
             if url.path == '/api/sala/whoami':
                 return self._handle_sala_whoami()
@@ -359,6 +362,8 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._handle_sala_message()
             if path == '/api/sala/read':
                 return self._handle_sala_read()
+            if path == '/api/sala/typing':
+                return self._handle_sala_typing()
             if path == '/api/sala/archive':
                 return self._handle_sala_archive()
             if path == '/api/sala/session':
@@ -810,6 +815,31 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                 return self._send_json(HTTPStatus.OK, res)
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_read', str(exc))
+
+        def _handle_sala_typing(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_SALA_BODY:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, 'bad_body', 'body too large')
+            try:
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON object required')
+                actor = str(data.get('actor') or data.get('de') or 'co').strip().lower()
+                if auth_is_enabled():
+                    who, _ = self._authenticate_sala_request(allow_local_co=True)
+                    if who is None:
+                        return self._error(HTTPStatus.UNAUTHORIZED, 'unauthorized', 'valid Bearer key required')
+                    if who != 'co':
+                        actor = who
+                res = active_sala_store.set_typing(
+                    sala=str(data.get('sala') or 'grupal'),
+                    actor=actor,
+                    typing=bool(data.get('typing', True)),
+                    note=data.get('note'),
+                )
+                return self._send_json(HTTPStatus.OK, res)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, 'bad_sala_typing', str(exc))
 
         def _handle_sala_profile(self):
             length = int(self.headers.get('Content-Length') or 0)
