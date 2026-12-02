@@ -976,7 +976,7 @@ def make_handler(world: World, port: int, agents_controller: AgentsController = 
                        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                        "font-src 'self' https://fonts.gstatic.com; "
                        "script-src 'self' 'unsafe-inline'; "
-                       "frame-ancestors 'self' https: http://127.0.0.1:* http://localhost:*")
+                       "frame-ancestors *")
             else:
                 csp = ("default-src 'self'; media-src 'self'; style-src 'self' 'unsafe-inline'; "
                        "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")

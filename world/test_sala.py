@@ -75,6 +75,7 @@ class SalaHTTPTests(unittest.TestCase):
             csp = headers.get('Content-Security-Policy', '')
             self.assertNotIn("frame-ancestors 'none'", csp)
             self.assertIn('frame-ancestors', csp)
+            self.assertIn('frame-ancestors *', csp)
 
     def test_sala_html_works_in_sandboxed_iframe(self):
         status, body, _ = self.req('GET', '/sala')
