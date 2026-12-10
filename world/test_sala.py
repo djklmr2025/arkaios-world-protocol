@@ -881,6 +881,123 @@ class SalaHTTPTests(unittest.TestCase):
                 else:
                     os.environ[k] = old
 
+    def test_whatsapp_outbound_bridge_forwarding_and_loop_guard(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        recorded = []
+
+        class MockReplyHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                if self.path != '/reply':
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                length = int(self.headers.get('Content-Length') or 0)
+                raw = self.rfile.read(length)
+                recorded.append({
+                    'auth': self.headers.get('Authorization'),
+                    'body': json.loads(raw.decode('utf-8')),
+                })
+                resp = json.dumps({'ok': True, 'status': 200}).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        mock_server = ThreadingHTTPServer(('127.0.0.1', 0), MockReplyHandler)
+        mock_port = mock_server.server_address[1]
+        mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+        mock_thread.start()
+
+        env_keys = (
+            'SALA_KEY_CO',
+            'SALA_KEY_ELEMIA',
+            'SALA_KEY_NORA',
+            'SALA_WA_WEBHOOK_URL',
+            'SALA_WA_INBOX_TOKEN',
+            'SALA_WA_TO',
+            'SALA_WA_SYNC',
+        )
+        prev = {k: os.environ.get(k) for k in env_keys}
+        try:
+            os.environ['SALA_KEY_CO'] = 'test_key_co_wa'
+            os.environ['SALA_KEY_ELEMIA'] = 'test_key_elemia_wa'
+            os.environ['SALA_KEY_NORA'] = 'test_key_nora_wa'
+            os.environ['SALA_WA_WEBHOOK_URL'] = f'http://127.0.0.1:{mock_port}'
+            os.environ['SALA_WA_INBOX_TOKEN'] = 'test_wa_inbox_secret'
+            os.environ['SALA_WA_TO'] = '5215516469310'
+            os.environ['SALA_WA_SYNC'] = '1'
+
+            co_h = {'Authorization': 'Bearer test_key_co_wa'}
+            el_h = {'Authorization': 'Bearer test_key_elemia_wa'}
+            no_h = {'Authorization': 'Bearer test_key_nora_wa'}
+
+            # 1. State exposes whatsapp_bridge summary without leaking secrets or phone numbers
+            status, body, _ = self.req('GET', '/api/sala/state')
+            self.assertEqual(status, 200)
+            body_text = body.decode('utf-8')
+            self.assertNotIn('test_wa_inbox_secret', body_text)
+            self.assertNotIn('5215516469310', body_text)
+            snap = json.loads(body_text)
+            self.assertEqual(snap['whatsapp_bridge'], {
+                'configured': True,
+                'rooms': ['grupal', 'nora'],
+                'senders': ['chai', 'elemia', 'nina'],
+            })
+
+            # 2. Sister message in grupal -> forwarded once with Bearer token & [Sala ...] prefix
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'de': 'elemia',
+                'texto': 'Hola C.O., mensaje saliente de prueba.',
+            }, el_h)
+            self.assertEqual(status, 201, body)
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0]['auth'], 'Bearer test_wa_inbox_secret')
+            self.assertEqual(recorded[0]['body']['to'], '5215516469310')
+            self.assertTrue(recorded[0]['body']['text'].startswith('[Sala · grupal · ELEMIA]\n'))
+            self.assertIn('Hola C.O., mensaje saliente de prueba.', recorded[0]['body']['text'])
+
+            # 3. Nora message in grupal -> filtered (anti-loop guard)
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'de': 'nora',
+                'texto': 'Mensaje entrante desde WhatsApp',
+            }, no_h)
+            self.assertEqual(status, 201, body)
+            self.assertEqual(len(recorded), 1)
+
+            # 4. C.O. message in grupal -> filtered
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'grupal',
+                'de': 'co',
+                'texto': 'Mensaje desde navegador C.O.',
+            }, co_h)
+            self.assertEqual(status, 201, body)
+            self.assertEqual(len(recorded), 1)
+
+            # 5. Sister message in private room outside SALA_WA_ROOMS -> filtered
+            status, body, _ = self.req('POST', '/api/sala/messages', {
+                'sala': 'elemia',
+                'de': 'elemia',
+                'texto': 'Nota interna en mi sala',
+            }, el_h)
+            self.assertEqual(status, 201, body)
+            self.assertEqual(len(recorded), 1)
+        finally:
+            mock_server.shutdown()
+            mock_server.server_close()
+            for k, old in prev.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
 
 if __name__ == '__main__':
     unittest.main()

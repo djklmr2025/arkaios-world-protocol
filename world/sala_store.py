@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 import uuid
 import wave
 
@@ -497,6 +497,93 @@ def authenticate_sala_bearer(auth_header: str | None) -> str | None:
 
 def auth_is_enabled() -> bool:
     return bool(load_sala_keys())
+
+
+def _whatsapp_bridge_config() -> dict:
+    url = (os.environ.get('SALA_WA_WEBHOOK_URL') or 'https://nina-whatsapp-webhook.vercel.app').strip().rstrip('/')
+    token = (os.environ.get('SALA_WA_INBOX_TOKEN') or '').strip()
+    to_list = [
+        re.sub(r'\D', '', x)
+        for x in (os.environ.get('SALA_WA_TO') or '').split(',')
+        if re.sub(r'\D', '', x)
+    ]
+    rooms = {
+        x.strip().lower()
+        for x in (os.environ.get('SALA_WA_ROOMS') or 'grupal,nora').split(',')
+        if x.strip()
+    }
+    senders = {
+        x.strip().lower()
+        for x in (os.environ.get('SALA_WA_ALLOWED_SENDERS') or 'elemia,chai,nina').split(',')
+        if x.strip()
+    }
+    sync = (os.environ.get('SALA_WA_SYNC') or '').strip().lower() in ('1', 'true', 'yes')
+    return {
+        'configured': bool(url and token and to_list),
+        'url': url,
+        'token': token,
+        'to': to_list,
+        'rooms': rooms,
+        'senders': senders,
+        'sync': sync,
+    }
+
+
+def forward_sala_message_to_whatsapp(msg: dict, *, sync: bool | None = None) -> dict:
+    """Opt-in, loop-safe outbound relay from Sala de las Hermanas to WhatsApp via nina-whatsapp-webhook."""
+    cfg = _whatsapp_bridge_config()
+    if not cfg['configured']:
+        return {'skipped': True, 'reason': 'not_configured'}
+
+    room = (msg.get('sala') or '').strip().lower()
+    sender = (msg.get('de') or '').strip().lower()
+    text = (msg.get('texto') or '').strip()
+
+    if room not in cfg['rooms']:
+        return {'skipped': True, 'reason': 'room_filtered'}
+    if sender not in cfg['senders']:
+        return {'skipped': True, 'reason': 'sender_filtered'}
+    if text.startswith('[Sala · '):
+        return {'skipped': True, 'reason': 'echo_prefix'}
+
+    display_name = (msg.get('nombre') or DEFAULT_AUTHORS.get(sender) or sender).strip()
+    if not text and msg.get('attachments'):
+        text = ', '.join(
+            f"[{a.get('kind', 'archivo')}] {a.get('name') or a.get('url', '')}".strip()
+            for a in msg['attachments'][:3]
+        )
+    if not text:
+        return {'skipped': True, 'reason': 'empty_text'}
+
+    body_text = f'[Sala · {room} · {display_name}]\n{text}'[:3900]
+    use_no_proxy = cfg['url'].startswith(('http://127.0.0.1', 'http://localhost', 'https://127.0.0.1', 'https://localhost'))
+
+    def _send_all() -> None:
+        endpoint = f"{cfg['url']}/reply"
+        headers = {
+            'Authorization': f"Bearer {cfg['token']}",
+            'Content-Type': 'application/json',
+        }
+        opener = build_opener(ProxyHandler({})) if use_no_proxy else None
+        for dest in cfg['to']:
+            payload = json.dumps({'to': dest, 'text': body_text}).encode('utf-8')
+            req = Request(endpoint, data=payload, headers=headers, method='POST')
+            try:
+                if opener is not None:
+                    with opener.open(req, timeout=8):
+                        pass
+                else:
+                    with urlopen(req, timeout=8):
+                        pass
+            except (HTTPError, URLError, Exception) as exc:
+                print(f'whatsapp_bridge_forward_error room={room} sender={sender} err={type(exc).__name__}', file=sys.stderr)
+
+    run_sync = cfg['sync'] if sync is None else sync
+    if run_sync:
+        _send_all()
+        return {'ok': True, 'sent': len(cfg['to'])}
+    threading.Thread(target=_send_all, daemon=True).start()
+    return {'ok': True, 'queued': len(cfg['to'])}
 
 
 def issue_sala_session_cookie(identity: str, ttl_seconds: int = 31536000) -> str:
@@ -1196,6 +1283,7 @@ class SalaStore:
                 rooms[sala].append(m)
 
         presence = self._build_presence(sisters, rooms, last_seen_copy, typing_by_room)
+        wa_cfg = _whatsapp_bridge_config()
 
         return {
             'ok': True,
@@ -1203,6 +1291,11 @@ class SalaStore:
             'auth_enabled': auth_is_enabled(),
             'media_storage': self.drive_ssass.status(),
             'max_media_mb': max(1, MAX_MEDIA_BYTES // (1024 * 1024)),
+            'whatsapp_bridge': {
+                'configured': wa_cfg['configured'],
+                'rooms': sorted(wa_cfg['rooms']),
+                'senders': sorted(wa_cfg['senders']),
+            },
             'voice_catalog': {
                 'gemini_voices': list(GEMINI_TTS_VOICES),
                 'gemini_configured': bool(_resolve_gemini_api_key()),
@@ -1468,6 +1561,11 @@ class SalaStore:
                 self._mongo_db['sala_messages'].insert_one({'_id': msg['id'], **msg})
             else:
                 self._append_jsonl(self.messages_file, msg)
+
+        try:
+            forward_sala_message_to_whatsapp(msg)
+        except Exception:
+            pass
 
         return {'ok': True, 'backend': self.backend, 'message': msg}
 
